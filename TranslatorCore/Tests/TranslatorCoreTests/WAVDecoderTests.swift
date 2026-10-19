@@ -13,6 +13,8 @@ import TranslatorCore
     @Test func returnsTheFilesSampleRate() throws {
         // Above 65,535, so reading only half of the 32-bit field would fail.
         #expect(try WAVDecoder.decode(WAVEncoder.encode([1], sampleRate: 96_000)).sampleRate == 96_000)
+        // The highest rate accepted.
+        #expect(try WAVDecoder.decode(riff(pcmFormat(sampleRate: 384_000) + chunk("data", [0, 0]))).sampleRate == 384_000)
     }
 
     @Test func skipsUnknownChunksIncludingOddSizedOnes() throws {
@@ -70,6 +72,12 @@ import TranslatorCore
     @Test func reportsAMissingChunk() {
         #expect(throws: WAVDecodeError.missingChunk("data")) { try WAVDecoder.decode(riff(pcmFormat())) }
         #expect(throws: WAVDecodeError.missingChunk("fmt ")) { try WAVDecoder.decode(riff(chunk("data", [0, 0]))) }
+    }
+
+    @Test func rejectsAFmtChunkTooShortForBitsPerSample() {
+        // 14 bytes, the old WAVEFORMAT layout without bits per sample, with more chunks after it.
+        let short = chunk("fmt ", Array(pcmFormat().dropFirst(8).prefix(14)))
+        #expect(throws: WAVDecodeError.missingChunk("fmt ")) { try WAVDecoder.decode(riff(short + chunk("data", [0, 0]))) }
     }
 
     @Test func rejectsACutOffFmtChunk() {
