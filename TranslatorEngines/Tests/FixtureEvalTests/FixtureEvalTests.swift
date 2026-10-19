@@ -1,0 +1,164 @@
+import Foundation
+import Testing
+import TranslatorCore
+@testable import FixtureEval
+
+@Suite struct ScoringTests {
+    @Test func textsThatDifferOnlyInCaseAndPunctuationMatch() {
+        #expect(similarity("Can you help me find my hotel?", "can you help me, find my hotel") == 1)
+    }
+
+    @Test func similarityFallsWithEachEdit() {
+        #expect(similarity("abcd", "abce") == 0.75)
+        #expect(similarity("abc", "") == 0)
+        #expect(similarity("", "") == 1)
+    }
+
+    @Test func normalizingKeepsTheColonInTimes() {
+        #expect(normalized("The train leaves at 7:45.") == "the train leaves at 7:45")
+        #expect(normalized("¿Cuánto   cuesta, $25?") == "cuánto cuesta 25")
+    }
+
+    @Test func aNumberCountsAsRightInDigitsOrInWords() {
+        let time = ["7:45", "seven forty-five", "quarter to eight"]
+        #expect(numbersRight(translation: "The train leaves at 7:45.", accepted: time) == true)
+        #expect(numbersRight(translation: "The train leaves at seven forty five.", accepted: time) == true)
+        #expect(numbersRight(translation: "It leaves at a quarter to eight", accepted: time) == true)
+        #expect(numbersRight(translation: "The train leaves at seven fifteen.", accepted: time) == false)
+    }
+
+    @Test func numbersMatchWholeWordsOnly() {
+        #expect(numbersRight(translation: "Cuesta 250 dólares.", accepted: ["25", "veinticinco"]) == false)
+        #expect(numbersRight(translation: "Cuesta $25.", accepted: ["25", "veinticinco"]) == true)
+    }
+
+    @Test func aPhraseWithoutANumberIsNotScored() {
+        #expect(numbersRight(translation: "Mucho gusto.", accepted: []) == nil)
+    }
+}
+
+@Suite struct SummaryTests {
+    @Test func tabulatesEachLanguageAndListsNumbersAndProblems() {
+        var kept = FixtureResult(id: "en-08", language: "English", target: "Italian", said: "The train leaves at 7:45.", status: .ok)
+        kept.heard = "The train leaves at 7:45"
+        kept.translation = "Il treno parte alle 7:45."
+        kept.similarity = 1
+        kept.numbersRight = true
+        kept.firstTokenSeconds = 0.5
+        kept.modelSeconds = 1
+        var refused = FixtureResult(id: "en-01", language: "English", target: "Spanish", said: "Nice to meet you.", status: .invalid)
+        refused.heard = "Nice to meet you"
+        refused.translation = "No puedo"
+        refused.similarity = 0.5
+        refused.firstTokenSeconds = 0.7
+        refused.modelSeconds = 2
+        var garbled = FixtureResult(id: "es-01", language: "Spanish", target: "English", said: "Mucho gusto.", status: .unintelligible)
+        garbled.detail = "hmm"
+        var changed = kept
+        changed.run = 2
+        changed.translation = "Il treno parte alle sette e quindici."
+        changed.numbersRight = false
+
+        let lines = summary(of: [kept, refused, garbled, changed])
+        let english = lines[1]
+        #expect(english.hasPrefix("English"))
+        for cell in ["3/3", "2/3", "0.83", "1/2", "0.50 s", "1.00 s"] {
+            #expect(english.contains(cell), "missing \(cell) in \(english)")
+        }
+        #expect(lines[2].hasPrefix("Spanish") && lines[2].contains("0/1"))
+        #expect(lines[3].hasPrefix("All") && lines[3].contains("3/4") && lines[3].contains("2/4"))
+        #expect(lines.contains { $0.hasPrefix("  en-08  1/2 right") })
+        #expect(lines.contains { $0 == "      ✓ 1× \"Il treno parte alle 7:45.\"" })
+        #expect(lines.contains { $0 == "      ✗ 1× \"Il treno parte alle sette e quindici.\"" })
+        let problems = lines.drop { $0 != "Needs a look" }
+        #expect(problems.contains { $0.contains("en-01") })
+        #expect(problems.contains { $0.contains("es-01") })
+        #expect(!problems.contains { $0.contains("en-08") })
+    }
+}
+
+@Suite struct EvaluationTests {
+    /// The repo's Fixtures, found from this file's location.
+    static let fixtures = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()  // FixtureEvalTests
+        .deletingLastPathComponent()  // Tests
+        .deletingLastPathComponent()  // TranslatorEngines
+        .deletingLastPathComponent()  // repo root
+        .appendingPathComponent("Fixtures")
+
+    func fixture(_ id: String) throws -> Fixture {
+        try #require(Fixture.all(in: Self.fixtures).first { $0.id == id })
+    }
+
+    @Test func everyFixtureLoadsAndHasItsRecording() throws {
+        let all = try Fixture.all(in: Self.fixtures)
+        #expect(all.count == 50)
+        #expect(all.filter { $0.numbers != nil }.count == 10)
+        for fixture in all {
+            #expect(try fixture.audio(in: Self.fixtures).sampleRate == 16_000)
+        }
+    }
+
+    @Test func aValidAnswerIsScored() async throws {
+        let model = CannedModel("English: The train leaves at 7:45\nItalian: Il treno parte alle 7:45.")
+        let result = try await evaluate(try fixture("en-08"), in: Self.fixtures, model: model, voice: Mute(), preserveNumbers: true)
+        #expect(result.status == .ok)
+        #expect(result.heard == "The train leaves at 7:45")
+        #expect(result.translation == "Il treno parte alle 7:45.")
+        #expect(result.similarity == 1)
+        #expect(result.numbersRight == true)
+        #expect(result.modelSeconds != nil)
+        #expect(model.systemPrompts.first?.contains("4. NUMBERS:") == true)
+    }
+
+    @Test func theSvcPromptLeavesTheNumbersDirectiveOut() async throws {
+        let model = CannedModel("English: Nice to meet you\nSpanish: Mucho gusto.")
+        _ = try await evaluate(try fixture("en-01"), in: Self.fixtures, model: model, voice: Mute(), preserveNumbers: false)
+        #expect(model.systemPrompts.first?.contains("NUMBERS") == false)
+    }
+
+    @Test func aChangedNumberIsCaught() async throws {
+        let model = CannedModel("English: The train leaves at 7:45\nItalian: Il treno parte alle sette e quindici.")
+        let result = try await evaluate(try fixture("en-08"), in: Self.fixtures, model: model, voice: Mute(), preserveNumbers: true)
+        #expect(result.status == .ok)
+        #expect(result.numbersRight == false)
+    }
+
+    @Test func otherOutcomesAreRecorded() async throws {
+        let silence = try await evaluate(try fixture("en-01"), in: Self.fixtures, model: CannedModel(""), voice: Mute(), preserveNumbers: true)
+        #expect(silence.status == .noSpeech)
+        let garbled = try await evaluate(try fixture("en-01"), in: Self.fixtures, model: CannedModel("just noise"), voice: Mute(), preserveNumbers: true)
+        #expect(garbled.status == .unintelligible)
+        #expect(garbled.detail == "just noise")
+    }
+}
+
+/// Answers every phrase with the same text and records the system prompts it got.
+private final class CannedModel: TranslationModel, @unchecked Sendable {
+    private let answer: String
+    private let lock = NSLock()
+    private var prompts: [String] = []
+
+    init(_ answer: String) {
+        self.answer = answer
+    }
+
+    var systemPrompts: [String] { lock.withLock { prompts } }
+
+    func translate(audioWAV: Data, systemPrompt: String, userPrompt: String) -> AsyncThrowingStream<String, Error> {
+        lock.withLock { prompts.append(systemPrompt) }
+        let answer = self.answer
+        return AsyncThrowingStream { continuation in
+            if !answer.isEmpty {
+                continuation.yield(answer)
+            }
+            continuation.finish()
+        }
+    }
+}
+
+private struct Mute: SpeechSynthesizer {
+    func synthesize(_ text: String, language: Language) async throws -> SynthesizedAudio {
+        SynthesizedAudio(samples: [], sampleRate: 24_000)
+    }
+}
