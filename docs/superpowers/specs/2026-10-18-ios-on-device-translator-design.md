@@ -38,8 +38,7 @@ real-time-translator-ios/
     Screens/                  SetupView, StartView, TranslatorView, SettingsView, DiagnosticsView
     Visualizer/               SoundscapeView (SwiftUI Canvas), Palettes
     Audio/                    AudioEngine (capture and playback on one AVAudioEngine), AudioSessionController
-    Engines/                  SherpaKokoroVoice (SpeechSynthesizer; app-only, as sherpa-onnx's package has no macOS slice)
-    Models/                   ModelStore (download, verify, locate)
+    Setup/                    first-launch downloads, driving TranslatorEngines' ModelStore
     Session/                  TranslatorSession (@Observable glue: audio ↔ core ↔ UI)
   TranslatorCore/             Swift package with no UIKit or AVFoundation; tested on the Mac
     Sources/TranslatorCore/   Language, PromptBuilder, TranslationParser, TranslationValidator,
@@ -48,6 +47,9 @@ real-time-translator-ios/
     Tests/
   TranslatorEngines/          Swift package for iOS and macOS, so the Gemma adapter is tested on the Mac
     Sources/GemmaEngine/      LiteRTGemmaModel (TranslationModel), ConversationLease
+    Sources/KokoroEngine/     SherpaKokoroVoice (SpeechSynthesizer)
+    Sources/ModelStore/       pinned, resumable, verified model downloads
+    Sources/FixtureEval/      one fixture through the pipeline, scored (engine-eval and Diagnostics)
     Sources/EngineEval/       engine-eval: the fixtures through the real pipeline and Gemma (macOS)
     Tests/
   Vendor/espeak-ng-data/      Kokoro's phonemizer data (fetched by script, git-ignored, bundled as a folder reference)
@@ -56,7 +58,7 @@ real-time-translator-ios/
   tools/mac-eval/             the Python harness behind the Phase 0 Mac checks
 ```
 
-sherpa-onnx and LiteRT-LM come in as Swift packages pinned to exact versions, so there are no vendored binaries. LiteRT-LM is a dependency of TranslatorEngines, and sherpa-onnx of the app target.
+sherpa-onnx and LiteRT-LM come in as Swift packages pinned to exact versions, so there are no vendored binaries. Both are dependencies of TranslatorEngines, and both ship macOS slices, so each engine is tested on the Mac before the phone.
 
 The two engine boundaries are in `Protocols.swift`:
 
@@ -190,7 +192,9 @@ All downloads come from Hugging Face at a pinned commit, so the files can't chan
 - **Tests:** `scripts/test-core.sh` and `scripts/test-engines.sh` run with just the Command Line Tools and use Swift Testing.
   - The engines tests that load Gemma run when `GEMMA_MODEL` points at a `.litertlm` file.
   - They cover translation, cancellation and reuse after a cancel.
-- **Eval:** `scripts/eval-gemma.sh` runs the 50 fixtures through the real `TranslationPipeline` and Gemma. It reports format, transcript similarity, number accuracy and latency per language.
+  - The Kokoro tests run when `KOKORO_DIR` points at the Kokoro files.
+  - With both set, one test runs the whole flow in one process: audio in, Gemma, Kokoro, audio out.
+- **Eval:** `scripts/eval-gemma.sh` runs the 50 fixtures through the real `TranslationPipeline` and Gemma. It reports format, transcript similarity, number accuracy and latency per language. With `--kokoro`, it also speaks each translation and times the first audio.
 
 Ported from the svc tests:
 - prompt contents;

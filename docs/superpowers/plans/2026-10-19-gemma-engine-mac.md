@@ -10,7 +10,7 @@
   - `FixtureEval`, a library that runs one audio fixture through a `TranslationPipeline` and scores the result. The app's Diagnostics screen will reuse it, so Mac and phone numbers can be compared directly.
   - `EngineEval`, a macOS command-line tool (`engine-eval`) built on `FixtureEval`.
 - **Running it:** LiteRT-LM ships a macOS slice, so the adapter builds and runs on the Mac with only the Command Line Tools installed.
-- **Kokoro (sherpa-onnx) comes later**, in the Xcode plan, because sherpa's Swift package has no macOS slice.
+- **Kokoro (sherpa-onnx)** gets its own target in `docs/superpowers/plans/2026-10-19-kokoro-engine-mac.md`. sherpa-onnx's Swift package ships a macOS slice too, so the voice is also tested on the Mac.
 
 **Tech Stack:**
 - Swift 6.4 (Swift 6 language mode) and Swift Testing.
