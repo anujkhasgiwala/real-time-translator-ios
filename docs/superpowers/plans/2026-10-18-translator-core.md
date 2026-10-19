@@ -11,6 +11,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-10-18-ios-on-device-translator-design.md` (sections 3, 4, 9).
 
+**Status:** Tasks 1–5 are done. Review follow-ups changed their code after it landed (commits d0ccc46, e7a702d, 69e1cd0 and 3d95d5d, which added the `preserveNumbers` prompt option). The repo, not the code blocks below, is the reference for those files.
+
 ---
 
 ## Ground rules
@@ -1142,7 +1144,8 @@ public enum WAVEncoder {
 
 extension Data {
     mutating func appendLittleEndian<T: FixedWidthInteger>(_ value: T) {
-        withUnsafeBytes(of: value.littleEndian) { append(contentsOf: $0) }
+        // Qualified: inside a Data extension, a bare withUnsafeBytes means Data's own method.
+        Swift.withUnsafeBytes(of: value.littleEndian) { append(contentsOf: $0) }
     }
 }
 ```
@@ -1550,7 +1553,7 @@ public actor TranslationPipeline {
         public var direction: Direction
         public var inputSampleRate = 16_000
         public var maxConsecutiveModelErrors = 3
-        public var contextSize = 10
+        public var contextSize = ConversationContext.defaultMaxPhrases
         public var prompts = PromptBuilder()
         public var validator = TranslationValidator()
 
@@ -1575,6 +1578,10 @@ public actor TranslationPipeline {
     private var isStopped = false
 
     public init(model: any TranslationModel, voice: any SpeechSynthesizer, configuration: Configuration) {
+        precondition(
+            configuration.direction.source != configuration.direction.target,
+            "source and target languages must differ"
+        )
         self.model = model
         self.voice = voice
         self.configuration = configuration
