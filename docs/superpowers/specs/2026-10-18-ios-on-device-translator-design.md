@@ -39,18 +39,19 @@ real-time-translator-ios/
     Visualizer/               SoundscapeView (SwiftUI Canvas), Palettes
     Audio/                    AudioEngine (capture and playback on one AVAudioEngine), AudioSessionController
     Engines/                  LiteRTGemmaModel (TranslationModel), SherpaKokoroVoice (SpeechSynthesizer)
-    Models/                   ModelStore (download, verify, extract, locate)
+    Models/                   ModelStore (download, verify, locate)
     Session/                  TranslatorSession (@Observable glue: audio ↔ core ↔ UI)
   TranslatorCore/             Swift package with no UIKit or AVFoundation; `swift test` on the Mac
     Sources/TranslatorCore/   Language, PromptBuilder, TranslationParser, TranslationValidator,
                               ConversationContext, PhraseSegmenter, SentenceSplitter, WAVEncoder,
                               TranslationPipeline, Protocols
-    Sources/ArchiveKit/       bzip2 (system libbz2) and tar extraction for the Kokoro bundle
     Tests/
-  Vendor/                     sherpa-onnx and onnxruntime xcframeworks (fetched by script, git-ignored)
-  scripts/                    fetch-vendor.sh, make-fixtures.sh
+  Vendor/espeak-ng-data/      Kokoro's phonemizer data (fetched by script, git-ignored, bundled as a folder reference)
+  scripts/                    fetch-espeak-data.sh, make-fixtures.sh
   Fixtures/                   test phrases (WAV) for Diagnostics
 ```
+
+sherpa-onnx and LiteRT-LM come in as Swift packages pinned to exact versions, so there are no vendored binaries.
 
 The two engine boundaries are in `Protocols.swift`:
 
@@ -125,16 +126,18 @@ Everything the svc did lives in TranslatorCore and is tested with fakes: prompti
 
 ## 7. Models on the phone
 
-| File | Source | Size |
-|---|---|---|
-| `gemma-4-E2B-it.litertlm` | Hugging Face `litert-community/gemma-4-E2B-it-litert-lm` (public, Apache-2.0) | ~2.6 GB |
-| `gemma-4-E4B-it.litertlm` (optional) | Hugging Face `litert-community/gemma-4-E4B-it-litert-lm` | ~3.7 GB |
-| `kokoro-multi-lang-v1_0.tar.bz2` | sherpa-onnx GitHub releases (`tts-models`) | ~350 MB, extracted on the phone |
+All downloads come from Hugging Face at a pinned commit, so the files can't change under the app.
 
+| File | Source | Size (bytes) |
+|---|---|---|
+| `gemma-4-E2B-it.litertlm` | `litert-community/gemma-4-E2B-it-litert-lm` (public, Apache-2.0) | 2,588,147,712 |
+| `gemma-4-E4B-it.litertlm` (optional) | `litert-community/gemma-4-E4B-it-litert-lm` | 3,659,530,240 |
+| Kokoro `model.onnx` (fp32), `voices.bin`, `tokens.txt` | `csukuangfj/kokoro-multi-lang-v1_0` (Apache-2.0) | 325,560,556 + 28,200,960 + 687 |
+
+- **Bundled data:** Kokoro's phonemizer data (`espeak-ng-data/`, 18 MB, 355 files) ships inside the app as a folder reference. It's fetched at build time by `scripts/fetch-espeak-data.sh` from the same pinned Kokoro repo.
 - **Download:** the Setup screen downloads the files on first launch into `Application Support/Models`.
 - **Storage:** that folder is excluded from backup. The files survive reinstalls from Xcode and are removed when the app is deleted.
-- **Download safety:** a free-space check runs first, downloads resume after interruptions, and each file's size and SHA-256 are checked against values pinned in the app.
-- **Kokoro archive:** extracted on the phone with ArchiveKit; the archive is then deleted.
+- **Download safety:** a free-space check runs first, downloads resume after interruptions, and each file's size and SHA-256 are checked against values pinned in the app. sherpa-onnx aborts the whole process on a bad model file instead of throwing, so nothing is loaded until it has passed the check.
 - **First Gemma load:** LiteRT-LM builds its GPU cache (about 2 minutes, once). The cache sits next to the model, and Setup shows "Preparing model…" meanwhile.
 - **Settings:** choose E2B (the default) or E4B. E4B downloads on demand, and either model can be deleted.
 - **Memory budget:** E2B (~1.5 GB) plus Kokoro (~0.5–0.8 GB) plus the app comes to about 2.5 GB, inside the 3.3 GB default. E4B (~3.4 GB) needs the increased-memory entitlement, which is included from day one.
@@ -192,8 +195,7 @@ New:
 - WAV header bytes;
 - the next phrase translating while the previous one is being spoken;
 - Stop cancelling both stages;
-- 3 model errors in a row stopping the session;
-- tar and bzip2 extraction.
+- 3 model errors in a row stopping the session.
 
 **On the phone (Diagnostics):**
 - Test recordings in all 5 languages, made with macOS `say` voices, as was done for the svc.
@@ -208,10 +210,12 @@ New:
 
 - **Xcode** from the App Store with the iOS 26 platform. The free Apple ID is added in Xcode, and Developer Mode is turned on on the phone.
 - **XcodeGen** (`brew install xcodegen`) generates the Xcode project from `project.yml`.
-- **Dependencies (pinned):**
-  - the LiteRT-LM Swift package `LiteRTLM` 0.18.0;
-  - the sherpa-onnx and onnxruntime xcframeworks, either the prebuilt release download or a build with sherpa-onnx's `build-ios.sh`, at a version whose Kokoro support covers all five languages;
-  - the system libbz2.
+- **Dependencies (Swift packages, pinned to exact versions):**
+  - LiteRT-LM (`LiteRTLM`);
+  - sherpa-onnx **1.13.8** (product `sherpa-onnx`, static, which brings onnxruntime 1.28.2).
+
+  sherpa-onnx 2.0 drops espeak-ng (GPL), so its Kokoro would lose Spanish, French, Hindi and Italian without a replacement phonemizer. Stay on 1.13.x until that's solved.
+- **Kokoro language selection:** one engine is created with `lang: "en-us"`, and each call passes `extra["lang"]` (`en-us`, `es`, `fr`, `hi`, `it`) plus the speaker ID. Use 2 threads and the CPU provider.
 - **Signing:** the team id lives in an untracked `Config/Local.xcconfig`.
 
 ## 11. Build order
@@ -246,5 +250,5 @@ New:
 - **LiteRT-LM Swift is an early preview.** Check its audio-input API, streaming, sampler controls (min-p and repeat penalty may be missing) and whether thinking is on by default.
 - **Audio format:** LiteRT-LM may expect encoded WAV bytes or raw PCM.
 - **Memory on a free Apple ID:** the increased-memory entitlement on a Personal Team build, and mapping a 2.6 GB file into memory without Extended Virtual Addressing.
-- **Kokoro languages:** which sherpa-onnx version supports Spanish, French, Hindi and Italian through espeak-ng, and how each language is selected.
+- **Kokoro pronunciation:** sherpa-onnx 1.13.8 phonemizes Spanish, French, Hindi and Italian with espeak-ng, but maps the phonemes to Kokoro tokens more simply than Kokoro's reference pipeline. Check by ear that every voice sounds right. A Mac check with the same engine through Python comes first.
 - **Playback volume:** voice-processing audio lowers playback volume, which may need ducking settings or a different audio mode.
