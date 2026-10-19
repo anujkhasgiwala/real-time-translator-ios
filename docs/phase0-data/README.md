@@ -37,3 +37,5 @@ The number table is tallied against each fixture's accepted renderings in `Fixtu
 ```
 
 Out of 100, E2B gets 92 right with the svc prompt and 97 with the directive; E4B gets 99 and 100.
+
+The `numbersRight` fields stored in the swift files are stale. They come from the prototype's earlier, shorter list of renderings, which rejected the correct "sette e quaranta cinque" and "sette e quaranta e cinque", so they sum to 91 and 94 for the svc rows. The table comes from the tally above.

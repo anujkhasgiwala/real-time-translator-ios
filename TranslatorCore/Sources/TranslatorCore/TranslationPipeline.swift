@@ -80,7 +80,8 @@ public struct SpeechChunk: Equatable, Sendable {
 /// - **Always stop.** Call `stop()` on every way out of a session. As safety nets:
 ///   - cancelling the consumer of `events` stops the work promptly, as `stop()` would;
 ///   - releasing the pipeline ends `events` once the phrase in flight finishes. That
-///     phrase isn't cancelled, and its speech may be dropped.
+///     phrase isn't cancelled, and its speech may be dropped. This works only if the
+///     consumer captures `events` rather than the pipeline, which would keep it alive.
 public actor TranslationPipeline {
     public struct Configuration: Sendable {
         public var direction: Direction

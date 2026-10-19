@@ -5,9 +5,9 @@ Input for the app plan (audio, session, UI), collected from the TranslatorCore r
 ## Session and pipeline
 
 - **One pipeline per Start.** Load the engines once and share them; a stopped pipeline stays stopped, and a new one starts the context afresh.
-- **One consumer.** Consume `events` in one long-lived task owned by the session, never in a view's `.task`.
+- **One consumer.** Consume `events` in one long-lived task owned by the session, never in a view's `.task`. Capture `pipeline.events`, not the pipeline: a task that captures the pipeline keeps it alive, so releasing it would never end `events`.
 - **One submitter.** Submit through one `AsyncStream<[Int16]>` and a single forwarding task. (Making `submit` nonisolated would remove this rule, if the boilerplate grates.)
-- **Always stop.** `await stop()` on Stop, on `.fatal`, and when the scene leaves `.active`, since iOS allows no GPU work in the background.
+- **Always stop.** `await stop()` on Stop, on `.fatal`, and when the scene leaves `.active`, since iOS allows no GPU work in the background. Teardown also cancels the consumer and submitter tasks, because dropping a `Task` handle doesn't cancel it.
 - **Ignore late events.** Events produced before `stop()` can arrive after it, so the session drops them once it has stopped.
 - **Per-phrase model timeout.** The pipeline has none. Decide whether the session adds one or the adapter does.
 
@@ -49,4 +49,4 @@ Keep consuming events and queue the buffers; the pipeline deliberately has no pa
 
 ## Engines
 
-- **Overlap across Stop and Start.** `stop()` returns before the engines are idle, so a quick Start can briefly run two pipelines' calls on one model. Kokoro's adapter serializes on its own queue. The Gemma adapter creates one conversation per call, so the Gemma plan should test two overlapping calls or serialize them.
+- **Overlap across Stop and Start.** `stop()` returns before the engines are idle, so a quick Start can briefly run two pipelines' calls on one model. Both engines cope: Kokoro's adapter synthesizes on its own serial queue, and LiteRT-LM runs a second conversation's work after the first. The Gemma plan's `droppingTheStreamStopsLiteRT` test starts a phrase right after dropping one, which covers this.
