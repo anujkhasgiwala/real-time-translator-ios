@@ -38,5 +38,6 @@ let package = Package(
         .testTarget(name: "EngineEvalTests", dependencies: ["EngineEval"]),
         .testTarget(name: "ModelStoreTests", dependencies: ["ModelStore"]),
         .testTarget(name: "KokoroEngineTests", dependencies: ["KokoroEngine", "ModelStore", "TranslatorCore"]),
+        .testTarget(name: "EngineIntegrationTests", dependencies: ["GemmaEngine", "KokoroEngine", "TranslatorCore"]),
     ]
 )
