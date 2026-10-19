@@ -1,0 +1,25 @@
+# Xcode / XcodeGen
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+build/
+
+# SwiftPM
+.build/
+.swiftpm/
+Package.resolved
+
+# Vendored binaries (fetched by scripts/fetch-vendor.sh)
+Vendor/
+
+# Local signing config (team id)
+Config/Local.xcconfig
+
+# Model files never go in git
+*.litertlm
+*.onnx
+*.tar.bz2
+
+# macOS
+.DS_Store

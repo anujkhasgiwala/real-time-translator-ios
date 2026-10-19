@@ -1,0 +1,250 @@
+# On-Device Real-Time Translator for iPhone: Design
+
+- **Date:** 2026-10-18
+- **Status:** approved in brainstorming (Parts 1–3)
+- **Repo:** a personal git repo.
+
+## 1. Goal
+
+Build a native iPhone app that does what the web UI, svc and llama-server do today, entirely on the phone. For each phrase it:
+
+- listens to the speaker;
+- transcribes and translates the phrase with Gemma 4, using its native audio input;
+- shows the transcript and the translation;
+- speaks the translation with Kokoro.
+
+There's no server and no Mac at runtime. After the one-time model download, the app works offline.
+
+The long-term direction is a Google Translate alternative. v1 keeps the svc's five languages, prompts and rules, so the two can be compared directly.
+
+## 2. Constraints
+
+| | |
+|---|---|
+| Device | iPhone 16 Pro Max (A18 Pro, 8 GB RAM), iOS 26 |
+| Signing | Free Apple ID (Personal Team). Builds expire after 7 days, and Extended Virtual Addressing isn't available. |
+| Memory | About 3.3 GB per app by default. About 6 GB with `com.apple.developer.kernel.increased-memory-limit`, which is reportedly granted to Personal Team builds (verified in Phase 0). |
+| Languages | English, Spanish, Hindi, French, Italian. Any ordered pair with source ≠ target. |
+| Licensing | Kokoro's phonemizer (espeak-ng) is GPL. That's fine for sideloading, but it must be replaced before any App Store build. |
+| Repo | `real-time-translator-ios/` is a personal git repo, with only public dependencies. |
+
+## 3. Architecture
+
+```
+real-time-translator-ios/
+  project.yml                 XcodeGen spec → Translator.xcodeproj (generated, not committed)
+  App/
+    TranslatorApp.swift       entry point and routing (Setup → Start → Translator)
+    Screens/                  SetupView, StartView, TranslatorView, SettingsView, DiagnosticsView
+    Visualizer/               SoundscapeView (SwiftUI Canvas), Palettes
+    Audio/                    AudioEngine (capture and playback on one AVAudioEngine), AudioSessionController
+    Engines/                  LiteRTGemmaModel (TranslationModel), SherpaKokoroVoice (SpeechSynthesizer)
+    Models/                   ModelStore (download, verify, extract, locate)
+    Session/                  TranslatorSession (@Observable glue: audio ↔ core ↔ UI)
+  TranslatorCore/             Swift package with no UIKit or AVFoundation; `swift test` on the Mac
+    Sources/TranslatorCore/   Language, PromptBuilder, TranslationParser, TranslationValidator,
+                              ConversationContext, PhraseSegmenter, SentenceSplitter, WAVEncoder,
+                              TranslationPipeline, Protocols
+    Sources/ArchiveKit/       bzip2 (system libbz2) and tar extraction for the Kokoro bundle
+    Tests/
+  Vendor/                     sherpa-onnx and onnxruntime xcframeworks (fetched by script, git-ignored)
+  scripts/                    fetch-vendor.sh, make-fixtures.sh
+  Fixtures/                   test phrases (WAV) for Diagnostics
+```
+
+The two engine boundaries are in `Protocols.swift`:
+
+```swift
+public protocol TranslationModel: Sendable {
+    /// Streams the model's raw text for one phrase.
+    func translate(audioWAV: Data, systemPrompt: String, userPrompt: String)
+        -> AsyncThrowingStream<String, Error>
+}
+
+public protocol SpeechSynthesizer: Sendable {
+    /// Mono Float32 PCM; Kokoro produces 24 kHz.
+    func synthesize(_ text: String, language: Language) async throws -> SynthesizedAudio
+}
+```
+
+Everything the svc did lives in TranslatorCore and is tested with fakes: prompting, parsing, validation, context and sentence-ordered speech. The app target holds only platform code: audio, engines, downloads and UI.
+
+## 4. Per-phrase flow
+
+1. **Capture.** The AVAudioEngine input runs with voice processing on (echo cancellation, noise suppression and automatic gain). This is the native equivalent of the web's getUserMedia constraints. A converter turns the input into 16 kHz mono Int16 in 100 ms chunks.
+2. **Segment.** `PhraseSegmenter` applies the web UI's rules exactly:
+   - a chunk is speech if its RMS ≥ 0.01;
+   - leading silence is ignored and trailing silence is kept;
+   - 400 ms of silence ends a phrase, and 8 s caps it;
+   - a finished phrase whose overall RMS < 0.01 is dropped.
+
+   The threshold can be adjusted in Diagnostics, because voice processing changes the iPhone's mic levels.
+3. **Half-duplex.** While a translation is playing, and for 250 ms after, mic chunks are discarded so the phone never translates its own voice. If a phrase is in progress when playback starts, it ends there and is sent.
+4. **Stage 1: Gemma** (one phrase at a time, GPU).
+   - **Prompt and run.** Build the prompts from `ConversationContext`, using exactly the svc's text, and encode the phrase as a 16 kHz WAV. Stream from the model with thinking off, a maximum of 256 tokens and temperature 1.0, and accumulate the text. Also apply min-p 0.05 and repeat penalty 1.10 where the runtime supports them.
+   - **Empty output** means no speech: nothing is shown and nothing is remembered.
+   - **Parse** with the svc's rule: the last labeled line is the translation and the text before it is the transcript. If parsing fails, the transcript row reads "Couldn't make that out".
+   - **Show** the row (transcript plus translation) immediately.
+   - **Validate** with a length ratio of 0.3–4.0 and the refusal patterns.
+     - A valid result is added to context right away, before it's spoken, so the next phrase can use it.
+     - An invalid result is still shown and spoken but isn't remembered.
+5. **Stage 2: Kokoro** (in order, CPU).
+   - Split the translation into sentences with `(?<=[.!?।])\s+`, which is the svc's rule plus the Hindi danda.
+   - Synthesize one sentence at a time and queue each for playback as soon as it's ready.
+   - A failed sentence is skipped and the rest keep their order.
+   - Stage 1 can work on the next phrase while stage 2 is speaking.
+6. **Playback** uses an AVAudioPlayerNode on the same engine, so echo cancellation hears it. It goes to the loudspeaker by default, or to headphones when they're connected.
+
+**Context** is kept per direction (source → target): the last 10 phrases, with each side truncated to 200 characters in the prompt. It's cleared on Stop, so each Start is a new session, as with the web's per-mount session id.
+
+**Controls** match the web:
+- **Mic** stops or starts listening and discards a half-captured phrase.
+- **Pause** pauses the audio engine, both listening and speaking. Translations already in progress finish and play on resume.
+- **Stop** cancels everything, clears context and returns to Start.
+
+## 5. Audio session and lifecycle
+
+- **Audio session:** `AVAudioSession` category `.playAndRecord` with `.defaultToSpeaker` and `.allowBluetoothA2DP`. Voice processing is enabled on the engine's input node.
+- **Screen:** stays awake during a session.
+- **Interruptions:** a call, Siri or a route change pauses the session and shows "Paused, tap to resume".
+- **Backgrounding** ends the session; v1 has no background audio.
+- **Heat:** when the thermal state reaches serious or higher, a banner says "Phone is hot, translations may slow down".
+
+## 6. Errors
+
+| Situation | Behavior |
+|---|---|
+| Model returns nothing | Treated as no speech; nothing shown |
+| Output can't be parsed | Row reads "Couldn't make that out" |
+| Model throws | Banner "Translation failed". After 3 in a row, the session stops with a message. |
+| One sentence fails in Kokoro | Skipped; the rest still play |
+| Mic permission denied | Start screen explains how to enable it in Settings |
+| Model files missing or corrupt | App goes to Setup |
+| Model fails to load | Setup shows the error with Retry; Diagnostics shows details |
+| Thermal state serious or higher | Banner, see above |
+
+## 7. Models on the phone
+
+| File | Source | Size |
+|---|---|---|
+| `gemma-4-E2B-it.litertlm` | Hugging Face `litert-community/gemma-4-E2B-it-litert-lm` (public, Apache-2.0) | ~2.6 GB |
+| `gemma-4-E4B-it.litertlm` (optional) | Hugging Face `litert-community/gemma-4-E4B-it-litert-lm` | ~3.7 GB |
+| `kokoro-multi-lang-v1_0.tar.bz2` | sherpa-onnx GitHub releases (`tts-models`) | ~350 MB, extracted on the phone |
+
+- **Download:** the Setup screen downloads the files on first launch into `Application Support/Models`.
+- **Storage:** that folder is excluded from backup. The files survive reinstalls from Xcode and are removed when the app is deleted.
+- **Download safety:** a free-space check runs first, downloads resume after interruptions, and each file's size and SHA-256 are checked against values pinned in the app.
+- **Kokoro archive:** extracted on the phone with ArchiveKit; the archive is then deleted.
+- **First Gemma load:** LiteRT-LM builds its GPU cache (about 2 minutes, once). The cache sits next to the model, and Setup shows "Preparing model…" meanwhile.
+- **Settings:** choose E2B (the default) or E4B. E4B downloads on demand, and either model can be deleted.
+- **Memory budget:** E2B (~1.5 GB) plus Kokoro (~0.5–0.8 GB) plus the app comes to about 2.5 GB, inside the 3.3 GB default. E4B (~3.4 GB) needs the increased-memory entitlement, which is included from day one.
+
+**Voices** (same as the web):
+
+| Language | Voice | Speaker ID |
+|---|---|---|
+| English | af_heart | 3 |
+| Spanish | ef_dora | 28 |
+| French | ff_siwis | 30 |
+| Hindi | hf_alpha | 31 |
+| Italian | if_sara | 35 |
+
+## 8. Screens
+
+1. **Setup** appears when any required file is missing. It lists the files and their sizes, shows progress and a Wi-Fi hint, then "Preparing model…".
+2. **Start** has source and target pickers (the 5 languages, and the same language can't be picked for both), the mic permission state, a Start button and a gear button for Settings.
+3. **Translator**, from top to bottom:
+   - a header with a live dot and "English → Spanish";
+   - the visualizer;
+   - the transcript list: each phrase with its translation underneath, newest at the bottom, auto-scrolling;
+   - a status line: Listening, Translating or Speaking;
+   - controls: Mic, Pause, Theme (4 palettes) and Stop.
+4. **Settings** has the model choice, storage used, model deletion and a link to Diagnostics.
+5. **Diagnostics** runs the bundled test recordings through the real engines. It shows:
+   - transcript and translation;
+   - timings: Gemma first token, Gemma total, Kokoro per sentence, first audio;
+   - peak and available memory;
+   - a slider for the phrase-detection threshold;
+   - log export.
+
+**Visualizer:** a SwiftUI `Canvas` and `TimelineView` port of `SoundscapeCanvas`, with the metaballs, the 5 ribbons, and the constants and 4 palettes from `palettes.ts`.
+- It follows the mic level while listening and Kokoro's output level while speaking, and animates on its own when idle.
+- Tapping it toggles Pause.
+- The web version's motion-blur trail is approximated.
+
+## 9. Testing
+
+**On the Mac:** `swift test` in TranslatorCore. It runs with just the Command Line Tools and uses Swift Testing.
+
+Ported from the svc tests:
+- prompt contents;
+- dialect hint without a label change;
+- context appearing in the prompt;
+- prompt ↔ parser round-trip;
+- parser cases: labeled or bare source, qualified labels, empty or unlabeled output;
+- validator rules;
+- remembering rules: silence and invalid results are not remembered, valid ones are;
+- separate context per direction;
+- audio in sentence order, with a failed sentence skipped and the others still in order.
+
+New:
+- phrase detection on synthetic audio: 400 ms end, 8 s cap, quiet-phrase drop, leading silence ignored;
+- WAV header bytes;
+- the next phrase translating while the previous one is being spoken;
+- Stop cancelling both stages;
+- 3 model errors in a row stopping the session;
+- tar and bzip2 extraction.
+
+**On the phone (Diagnostics):**
+- Test recordings in all 5 languages, made with macOS `say` voices, as was done for the svc.
+- A launch argument runs Diagnostics automatically and writes the results to the app's Documents folder. `xcrun devicectl` can then install, launch and fetch the results while the phone is connected, so the phone loop can be repeated without hands-on steps.
+
+**Acceptance on the iPhone 16 Pro Max:**
+- English ↔ each other language, in both directions, through the live mic.
+- Latency on E2B, with targets confirmed in Phase 0: translated text within about 3 s and first audio within about 4 s of the speaker stopping.
+- A 15-minute session with no crash, no memory growth and no lasting slowdown.
+
+## 10. Tooling
+
+- **Xcode** from the App Store with the iOS 26 platform. The free Apple ID is added in Xcode, and Developer Mode is turned on on the phone.
+- **XcodeGen** (`brew install xcodegen`) generates the Xcode project from `project.yml`.
+- **Dependencies (pinned):**
+  - the LiteRT-LM Swift package `LiteRTLM` 0.18.0;
+  - the sherpa-onnx and onnxruntime xcframeworks, either the prebuilt release download or a build with sherpa-onnx's `build-ios.sh`, at a version whose Kokoro support covers all five languages;
+  - the system libbz2.
+- **Signing:** the team id lives in an untracked `Config/Local.xcconfig`.
+
+## 11. Build order
+
+0. **Phase 0, test app on the phone (go/no-go).** A minimal app made of ModelStore, both engines and Diagnostics. It checks that:
+   - Gemma E2B through LiteRT-LM returns the two-line format for at least 9 of 10 test recordings per language, using the svc prompts;
+   - Kokoro speaks all five voices intelligibly.
+
+   It also measures Gemma latency, Kokoro speed and peak memory with both loaded. Finally, it checks the increased-memory entitlement on a Personal Team build and tries loading E4B.
+
+   The outcome:
+   - **Go** if the format holds and memory fits.
+   - **Rethink** before building more if the time to translated text is far off (over about 6 s).
+   - **Fallback:** if LiteRT-LM can't take audio input on the phone, redo Phase 0 with llama.cpp (mtmd) behind the same `TranslationModel`.
+1. **TranslatorCore and its tests**, on the Mac, in parallel with Phase 0.
+2. **Engine adapters**, hardened from the Phase 0 code.
+3. **Audio:** capture, phrase detection, half-duplex, playback and interruptions.
+4. **UI:** Setup, Start, Translator and Settings.
+5. **Hardening and acceptance** on the phone.
+
+## 12. Out of scope for v1
+
+- Apple voices, or languages beyond the five.
+- Two-way conversation with automatic language detection.
+- An App Store build, which needs a paid account and replacing espeak-ng.
+- Background use and interrupting playback mid-sentence.
+- Saved transcripts.
+- llama.cpp or MLX, unless Phase 0 forces a switch.
+
+## 13. Risks Phase 0 must retire
+
+- **LiteRT-LM Swift is an early preview.** Check its audio-input API, streaming, sampler controls (min-p and repeat penalty may be missing) and whether thinking is on by default.
+- **Audio format:** LiteRT-LM may expect encoded WAV bytes or raw PCM.
+- **Memory on a free Apple ID:** the increased-memory entitlement on a Personal Team build, and mapping a 2.6 GB file into memory without Extended Virtual Addressing.
+- **Kokoro languages:** which sherpa-onnx version supports Spanish, French, Hindi and Italian through espeak-ng, and how each language is selected.
+- **Playback volume:** voice-processing audio lowers playback volume, which may need ducking settings or a different audio mode.
