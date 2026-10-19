@@ -11,7 +11,13 @@
 
 **Spec:** `docs/superpowers/specs/2026-10-18-ios-on-device-translator-design.md` (sections 3, 4, 9).
 
-**Status:** Tasks 1–5 are done. Review follow-ups changed their code after it landed (commits d0ccc46, e7a702d, 69e1cd0 and 3d95d5d, which added the `preserveNumbers` prompt option). The repo, not the code blocks below, is the reference for those files.
+**Status:** Tasks 1–8 are done. Review follow-ups changed their code after it landed:
+- d0ccc46, e7a702d, 69e1cd0 and 3d95d5d, the last of which added the `preserveNumbers` prompt option;
+- c253d94;
+- 7b1ca14, where `PhraseSegmenter` now counts samples instead of rounded milliseconds;
+- f94ce00.
+
+The repo, not the code blocks below, is the reference for those files.
 
 ---
 
