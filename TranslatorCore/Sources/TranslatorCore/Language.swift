@@ -1,0 +1,34 @@
+/// The languages the translator supports. The raw value is the plain English
+/// name, used end to end: in the prompts, as the output-line label the parser
+/// depends on, and in the UI.
+public enum Language: String, CaseIterable, Codable, Sendable, Identifiable {
+    case english = "English"
+    case spanish = "Spanish"
+    case hindi = "Hindi"
+    case french = "French"
+    case italian = "Italian"
+
+    public var id: String { rawValue }
+
+    /// Regional register used only in the prompt's DIALECT ALIGNMENT directive.
+    /// It never becomes a label, so the parser keeps seeing the plain name.
+    public var dialectHint: String {
+        switch self {
+        case .english: "American English"
+        case .spanish: "Latin American Spanish"
+        case .hindi, .french, .italian: rawValue
+        }
+    }
+}
+
+/// A translation direction: the language the speaker uses and the language
+/// they're translated into.
+public struct Direction: Hashable, Sendable {
+    public let source: Language
+    public let target: Language
+
+    public init(source: Language, target: Language) {
+        self.source = source
+        self.target = target
+    }
+}
