@@ -1363,7 +1363,7 @@ func makePipeline(model: FakeModel, voice: FakeVoice = FakeVoice()) -> Translati
         #expect(await pipeline.rememberedPhrases.isEmpty)
     }
 
-    @Test func modelReceivesAWAVAndTheServicePrompts() async throws {
+    @Test func modelReceivesAWAVAndTheAppPrompts() async throws {
         let model = FakeModel(answers: [""])
         let pipeline = makePipeline(model: model)
         let recorder = EventRecorder(pipeline.events)
@@ -1371,8 +1371,10 @@ func makePipeline(model: FakeModel, voice: FakeVoice = FakeVoice()) -> Translati
         try await recorder.wait { $0.contains(.noSpeech(phraseID: 1)) }
         let call = try #require(model.calls.first)
         #expect(call.wav == WAVEncoder.encode(samplePhrase, sampleRate: 16_000))
-        let prompts = PromptBuilder().build(context: [], direction: enToEs)
+        // The svc's prompt plus the app's NUMBERS directive, on by default.
+        let prompts = PromptBuilder(preserveNumbers: true).build(context: [], direction: enToEs)
         #expect(call.system == prompts.system)
+        #expect(call.system.contains("4. NUMBERS:"))
         #expect(call.user == prompts.user)
     }
 
@@ -1554,7 +1556,9 @@ public actor TranslationPipeline {
         public var inputSampleRate = 16_000
         public var maxConsecutiveModelErrors = 3
         public var contextSize = ConversationContext.defaultMaxPhrases
-        public var prompts = PromptBuilder()
+        /// The svc's prompt plus the NUMBERS directive, which Gemma 4 E2B needs to keep
+        /// times right (docs/phase0-mac-results.md).
+        public var prompts = PromptBuilder(preserveNumbers: true)
         public var validator = TranslationValidator()
 
         public init(direction: Direction) {
