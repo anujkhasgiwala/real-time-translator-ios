@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .library(name: "GemmaEngine", targets: ["GemmaEngine"]),
         .library(name: "FixtureEval", targets: ["FixtureEval"]),
+        .executable(name: "engine-eval", targets: ["EngineEval"]),
     ],
     dependencies: [
         .package(path: "../TranslatorCore"),
@@ -18,11 +19,13 @@ let package = Package(
             .product(name: "LiteRTLM", package: "LiteRT-LM"),
         ]),
         .target(name: "FixtureEval", dependencies: ["TranslatorCore"]),
+        .executableTarget(name: "EngineEval", dependencies: ["FixtureEval", "GemmaEngine", "TranslatorCore"]),
         .testTarget(name: "GemmaEngineTests", dependencies: [
             "GemmaEngine",
             "TranslatorCore",
             .product(name: "LiteRTLM", package: "LiteRT-LM"),
         ]),
         .testTarget(name: "FixtureEvalTests", dependencies: ["FixtureEval", "TranslatorCore"]),
+        .testTarget(name: "EngineEvalTests", dependencies: ["EngineEval"]),
     ]
 )
