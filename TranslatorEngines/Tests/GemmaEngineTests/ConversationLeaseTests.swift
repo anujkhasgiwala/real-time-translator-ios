@@ -76,6 +76,20 @@ import Testing
         #expect(log.entries == ["callback let go", "freed by release()"])
     }
 
+    @Test func theObjectIsFreedOutsideTheLock() async {
+        let log = Log()
+        let box = LeaseBox()
+        // The teardown calls back into the lease, which would deadlock under the lock.
+        let lease = ConversationLease(Tracked { box.lease?.cancel(); log.append("freed") }, cancel: { _ in })
+        box.lease = lease
+        Task.detached { await lease.release() }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while log.entries.isEmpty, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(log.entries == ["freed"])
+    }
+
     @Test func releaseGivesUpAfterItsTimeout() async {
         let log = Log()
         let (lease, callback) = sharedLease(log)
@@ -108,6 +122,10 @@ private final class Tracked: Sendable {
     }
 
     deinit { onDeinit() }
+}
+
+private final class LeaseBox: @unchecked Sendable {
+    var lease: ConversationLease<Tracked>?
 }
 
 private final class Holder: @unchecked Sendable {

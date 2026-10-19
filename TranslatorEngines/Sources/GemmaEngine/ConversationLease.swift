@@ -65,23 +65,32 @@ final class ConversationLease<Object: AnyObject & Sendable>: @unchecked Sendable
     /// go early is what stalls the engine.
     func release(timeout: Duration = .seconds(5)) async {
         let deadline = ContinuousClock.now + timeout
-        repeat {
-            // Taken out under the lock but freed after it: the native teardown takes a while.
-            let taken: Object?? = lock.withLock {
-                guard object == nil || isKnownUniquelyReferenced(&object) else { return nil }
-                defer { object = nil }
-                return .some(object)
-            }
-            if taken != nil { return }
+        while true {
+            if freeIfUnique() { return }
+            guard ContinuousClock.now < deadline else { break }
             // Not Task.sleep, which returns at once in a cancelled task.
             await withCheckedContinuation { continuation in
                 DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(1)) { continuation.resume() }
             }
-        } while ContinuousClock.now < deadline
+        }
         // Still shared, which shouldn't happen. The other owner frees it; if that's
         // LiteRT-LM's callback, the engine stalls.
         Logger(subsystem: "TranslatorEngines", category: "GemmaEngine")
             .fault("A conversation was still shared when its release timed out")
-        lock.withLock { object = nil }
+        _ = lock.withLock { () -> Object? in
+            defer { object = nil }
+            return object  // dropped after the unlock
+        }
+    }
+
+    /// Frees the object if nothing else holds it, and says whether it did. It's taken
+    /// out under the lock but freed after it, since the native teardown takes a while.
+    private func freeIfUnique() -> Bool {
+        let taken: Object?? = lock.withLock {
+            guard object == nil || isKnownUniquelyReferenced(&object) else { return nil }
+            defer { object = nil }
+            return .some(object)
+        }
+        return taken != nil
     }
 }

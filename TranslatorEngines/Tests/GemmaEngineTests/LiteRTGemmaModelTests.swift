@@ -50,14 +50,17 @@ struct LiteRTGemmaModelTests {
 
     @Test func aCancelBeforeOrDuringPrefillStillStopsLiteRT() async throws {
         let model = try await RealModel.load(maxOutputTokens: 1024)
-        // 0 ms lands before the message is queued; the others land during prefill.
-        for delay in [0, 100, 300] {
+        let wav = try RealModel.fixture("en-05")
+        // Cancelled before generate() starts, so the cancel races the message being queued.
+        let early = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await model.generate(audioWAV: wav, systemPrompt: Self.longAnswer, userPrompt: "Begin.") { _ in }
+        }
+        await #expect(throws: CancellationError.self) { try await early.value }
+        // Cancelled during prefill.
+        for delay in [100, 300] {
             let generation = Task {
-                try await model.generate(
-                    audioWAV: try RealModel.fixture("en-05"),
-                    systemPrompt: Self.longAnswer,
-                    userPrompt: "Begin."
-                ) { _ in }
+                try await model.generate(audioWAV: wav, systemPrompt: Self.longAnswer, userPrompt: "Begin.") { _ in }
             }
             try await Task.sleep(for: .milliseconds(delay))
             let cancelledAt = ContinuousClock.now
@@ -65,6 +68,9 @@ struct LiteRTGemmaModelTests {
             await #expect(throws: CancellationError.self) { try await generation.value }
             #expect(cancelledAt.duration(to: .now) < .seconds(2), "cancelled after \(delay) ms")
         }
+        // A cancel that didn't take would leave this phrase waiting behind the long answer.
+        let parsed = try await RealModel.translateHotelPhrase(model)
+        #expect(parsed.source.lowercased().contains("hotel"))
     }
 
     @Test func droppingTheStreamStopsLiteRT() async throws {
