@@ -1,0 +1,56 @@
+/// Builds the (system, user) prompt pair for one phrase. A 1:1 port of the svc's
+/// PromptBuilder. The output format it asks for (a transcript line, then a
+/// "<Target>: <translation>" line) is what TranslationParser depends on, so keep
+/// the two in sync.
+public struct PromptBuilder: Sendable {
+    /// Each context text is cut to this many characters, counted in Unicode
+    /// scalars like Python's len().
+    public var truncateChars: Int
+
+    public init(truncateChars: Int = 200) {
+        self.truncateChars = truncateChars
+    }
+
+    public func build(context: [Phrase], direction: Direction) -> (system: String, user: String) {
+        (systemPrompt(direction), userPrompt(context: context, direction: direction))
+    }
+
+    func systemPrompt(_ direction: Direction) -> String {
+        let source = direction.source.rawValue
+        let target = direction.target.rawValue
+        return "You are an expert real-time polyglot interpreter. Your goal is to "
+            + "provide a seamless bridge between \(source) and \(target) speakers."
+            + "\n\n"
+            + "Core Directives:\n"
+            + "1. DIALECT ALIGNMENT: Use the most common, natural, and contemporary "
+            + "spoken forms of \(direction.target.dialectHint). Prioritize modern social idioms and "
+            + "conversational greetings over formal academic or textbook translations.\n"
+            + "2. TONE PARITY: Match the speaker's level of familiarity. If the source is "
+            + "casual, the translation must be casual.\n"
+            + "3. NO METADATA: Do not include internal thoughts, apologies, or explanations "
+            + "in the final output.\n"
+            + "\n"
+            + "Strict Output Format (Exactly two lines):\n"
+            + "\(source): <verbatim transcript of the audio>\n"
+            + "\(target): <natural, idiomatic translation>"
+    }
+
+    func userPrompt(context: [Phrase], direction: Direction) -> String {
+        let source = direction.source.rawValue
+        let target = direction.target.rawValue
+        var lines: [String] = []
+        for phrase in context {
+            lines.append("\(source): \(truncate(phrase.sourceText))")
+            lines.append("\(target): \(truncate(phrase.targetText))")
+        }
+        let contextText = lines.isEmpty ? "None" : lines.joined(separator: " ")
+        return "Interpret this \(source) audio into \(target) using the required two-line format. "
+            + "Previous Context: \(contextText)"
+    }
+
+    func truncate(_ text: String) -> String {
+        let scalars = text.unicodeScalars
+        guard scalars.count > truncateChars else { return text }
+        return String(String.UnicodeScalarView(scalars.prefix(truncateChars))) + "..."
+    }
+}
