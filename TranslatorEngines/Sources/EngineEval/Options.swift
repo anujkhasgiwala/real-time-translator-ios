@@ -16,6 +16,7 @@ struct Options {
           --seed <n>                              fixed sampler seed (default: a fresh one per phrase)
           --only <id,id,...>                      run only these fixtures
           --repeat <n>                            run every fixture n times (default: 1)
+          --kokoro <dir>                          also speak with Kokoro and time it (model files and espeak-ng-data/)
           --out <file.json>                       also write every result as JSON
         """
 
@@ -25,6 +26,7 @@ struct Options {
     var preserveNumbers = true
     var only: Set<String> = []
     var repeatCount = 1
+    var kokoro: URL?
     var out: URL?
 
     static func parse(_ arguments: [String]) throws -> Options {
@@ -35,6 +37,7 @@ struct Options {
         var preserveNumbers = true
         var only: Set<String> = []
         var repeatCount = 1
+        var kokoro: URL?
         var out: URL?
 
         var rest = arguments[...]
@@ -78,6 +81,8 @@ struct Options {
                     throw UsageError(message: "--repeat needs a whole number of at least 1")
                 }
                 repeatCount = count
+            case "--kokoro":
+                kokoro = URL(fileURLWithPath: try value(of: flag))
             case "--out":
                 out = URL(fileURLWithPath: try value(of: flag))
             default:
@@ -94,6 +99,7 @@ struct Options {
             preserveNumbers: preserveNumbers,
             only: only,
             repeatCount: repeatCount,
+            kokoro: kokoro,
             out: out
         )
     }

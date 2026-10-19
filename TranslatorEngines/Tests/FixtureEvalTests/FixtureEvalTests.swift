@@ -77,6 +77,25 @@ import TranslatorCore
     }
 }
 
+@Suite struct SpeechSummaryTests {
+    @Test func speechColumnsAppearOnlyWhenAVoiceRan() {
+        var spoken = FixtureResult(id: "en-01", language: "English", target: "Spanish", said: "Nice to meet you.", status: .ok)
+        spoken.heard = "Nice to meet you"
+        spoken.translation = "Mucho gusto."
+        spoken.firstTokenSeconds = 0.5
+        spoken.modelSeconds = 1
+        spoken.firstAudioSeconds = 1.8
+        spoken.synthesisSeconds = [0.4, 0.5]
+        spoken.audioSeconds = 2
+        let withSpeech = summary(of: [spoken])
+        #expect(withSpeech[0].contains("first audio") && withSpeech[0].contains("speech RTF"))
+        #expect(withSpeech[1].contains("1.80 s") && withSpeech[1].contains("0.45"))
+
+        spoken.firstAudioSeconds = nil
+        #expect(!summary(of: [spoken])[0].contains("first audio"))
+    }
+}
+
 @Suite struct EvaluationTests {
     /// The repo's Fixtures, found from this file's location.
     static let fixtures = URL(fileURLWithPath: #filePath)
@@ -124,6 +143,35 @@ import TranslatorCore
         #expect(result.numbersRight == false)
     }
 
+    @Test func speechIsTimedWhenWaitingForIt() async throws {
+        let model = CannedModel("English: The train leaves at 7:45\nItalian: Il treno parte. Alle 7:45.")
+        let result = try await evaluate(
+            try fixture("en-08"), in: Self.fixtures, model: model, voice: OneSecondVoice(), preserveNumbers: true, waitForSpeech: true
+        )
+        #expect(result.status == .ok)
+        #expect(result.synthesisSeconds?.count == 2)  // two sentences
+        #expect(result.audioSeconds == 2)
+        #expect(result.skippedSentences == nil)
+        let firstAudio = try #require(result.firstAudioSeconds)
+        #expect(firstAudio >= (result.modelSeconds ?? 0))
+    }
+
+    @Test func aSentenceTheVoiceFailsOnIsCounted() async throws {
+        let model = CannedModel("English: Nice to meet you\nSpanish: Mucho gusto. Encantado.")
+        let result = try await evaluate(
+            try fixture("en-01"), in: Self.fixtures, model: model, voice: OneSecondVoice(failing: "Encantado."), preserveNumbers: true, waitForSpeech: true
+        )
+        #expect(result.synthesisSeconds?.count == 1)
+        #expect(result.skippedSentences == 1)
+    }
+
+    @Test func withoutWaitingNoSpeechIsRecorded() async throws {
+        let model = CannedModel("English: Nice to meet you\nSpanish: Mucho gusto.")
+        let result = try await evaluate(try fixture("en-01"), in: Self.fixtures, model: model, voice: OneSecondVoice(), preserveNumbers: true)
+        #expect(result.firstAudioSeconds == nil)
+        #expect(result.synthesisSeconds == nil)
+    }
+
     @Test func otherOutcomesAreRecorded() async throws {
         let silence = try await evaluate(try fixture("en-01"), in: Self.fixtures, model: CannedModel(""), voice: Mute(), preserveNumbers: true)
         #expect(silence.status == .noSpeech)
@@ -154,6 +202,17 @@ private final class CannedModel: TranslationModel, @unchecked Sendable {
             }
             continuation.finish()
         }
+    }
+}
+
+/// One second of silence per sentence, except for the sentence it fails on.
+private struct OneSecondVoice: SpeechSynthesizer {
+    struct Failure: Error {}
+    var failing: String?
+
+    func synthesize(_ text: String, language: Language) async throws -> SynthesizedAudio {
+        if text == failing { throw Failure() }
+        return SynthesizedAudio(samples: [Float](repeating: 0, count: 24_000), sampleRate: 24_000)
     }
 }
 

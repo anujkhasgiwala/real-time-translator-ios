@@ -1,6 +1,7 @@
 import FixtureEval
 import Foundation
 import GemmaEngine
+import KokoroEngine
 import TranslatorCore
 
 /// engine-eval runs the audio fixtures through the app's TranslationPipeline with
@@ -40,13 +41,19 @@ struct EngineEval {
                 .appendingPathComponent("engine-eval-cache/\(settings.backend.rawValue)"),
             settings: settings
         )
-        let loadSeconds = seconds(since: loadStart)
+        let voice: any SpeechSynthesizer
+        if let kokoro = options.kokoro {
+            voice = try SherpaKokoroVoice(modelDirectory: kokoro, espeakData: kokoro.appendingPathComponent("espeak-ng-data"))
+        } else {
+            voice = SilentVoice()
+        }
+        let loadSeconds = elapsedSeconds(since: loadStart)
         let prompt = options.preserveNumbers ? "numbers" : "svc"
         let order = settings.audioFirst ? "audio-first" : "text-first"
         let seed = settings.seed.map(String.init) ?? "fresh per phrase"
         print("\(options.model.lastPathComponent)  backend=\(settings.backend.rawValue)  "
             + "activation=\(settings.activation.rawValue)  prompt=\(prompt)  order=\(order)  "
-            + "seed=\(seed)  load \(String(format: "%.1f", loadSeconds)) s\n")
+            + "seed=\(seed)  voice=\(options.kokoro == nil ? "none" : "kokoro")  load \(String(format: "%.1f", loadSeconds)) s\n")
 
         var results: [FixtureResult] = []
         for run in 1...options.repeatCount {
@@ -58,8 +65,9 @@ struct EngineEval {
                     fixture,
                     in: options.fixtures,
                     model: model,
-                    voice: SilentVoice(),
-                    preserveNumbers: options.preserveNumbers
+                    voice: voice,
+                    preserveNumbers: options.preserveNumbers,
+                    waitForSpeech: options.kokoro != nil
                 )
                 result.run = run
                 print(result.line)
@@ -77,6 +85,7 @@ struct EngineEval {
                 prompt: prompt,
                 order: order,
                 seed: settings.seed,
+                voice: options.kokoro == nil ? "none" : "kokoro",
                 loadSeconds: loadSeconds,
                 results: results
             )
@@ -88,14 +97,9 @@ struct EngineEval {
     }
 }
 
-/// The eval measures the model, so speech is skipped.
+/// Stands in for the voice when --kokoro isn't given, so only the model is measured.
 struct SilentVoice: SpeechSynthesizer {
     func synthesize(_ text: String, language: Language) async throws -> SynthesizedAudio {
         SynthesizedAudio(samples: [], sampleRate: 24_000)
     }
-}
-
-func seconds(since start: ContinuousClock.Instant) -> Double {
-    let elapsed = start.duration(to: .now).components
-    return Double(elapsed.seconds) + Double(elapsed.attoseconds) * 1e-18
 }

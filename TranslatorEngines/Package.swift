@@ -28,7 +28,7 @@ let package = Package(
         ]),
         .target(name: "FixtureEval", dependencies: ["TranslatorCore"]),
         .target(name: "ModelStore"),
-        .executableTarget(name: "EngineEval", dependencies: ["FixtureEval", "GemmaEngine", "TranslatorCore"]),
+        .executableTarget(name: "EngineEval", dependencies: ["FixtureEval", "GemmaEngine", "KokoroEngine", "TranslatorCore"]),
         .testTarget(name: "GemmaEngineTests", dependencies: [
             "GemmaEngine",
             "TranslatorCore",

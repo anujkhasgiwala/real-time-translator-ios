@@ -24,6 +24,14 @@ public struct FixtureResult: Codable, Equatable, Sendable {
     public var numbersRight: Bool?
     public var firstTokenSeconds: Double?
     public var modelSeconds: Double?
+    /// From submitting the phrase to its first spoken sentence. Only when a voice ran.
+    public var firstAudioSeconds: Double?
+    /// Synthesis time of each spoken sentence, in order.
+    public var synthesisSeconds: [Double]?
+    /// Total length of the spoken audio.
+    public var audioSeconds: Double?
+    /// Sentences the voice failed on.
+    public var skippedSentences: Int?
     /// The unparsed answer, or the model's error message.
     public var detail: String?
 
@@ -59,6 +67,7 @@ public struct RunRecord: Codable, Sendable {
     public let prompt: String
     public let order: String
     public let seed: Int32?
+    public let voice: String
     public let loadSeconds: Double
     public let results: [FixtureResult]
 
@@ -69,6 +78,7 @@ public struct RunRecord: Codable, Sendable {
         prompt: String,
         order: String,
         seed: Int32?,
+        voice: String,
         loadSeconds: Double,
         results: [FixtureResult]
     ) {
@@ -78,6 +88,7 @@ public struct RunRecord: Codable, Sendable {
         self.prompt = prompt
         self.order = order
         self.seed = seed
+        self.voice = voice
         self.loadSeconds = loadSeconds
         self.results = results
     }
@@ -90,14 +101,17 @@ public func summary(of results: [FixtureResult]) -> [String] {
     for result in results where !languages.contains(result.language) {
         languages.append(result.language)
     }
-    var lines = [
-        "\(left("language", 9))  \(right("parsed", 6))  \(right("valid", 6))  \(right("similarity", 10))  "
-            + "\(right("numbers", 7))  \(right("first token", 11))  \(right("total", 7))",
-    ]
-    for language in languages {
-        lines.append(row(language, results.filter { $0.language == language }))
+    let withSpeech = results.contains { $0.firstAudioSeconds != nil }
+    var header = "\(left("language", 9))  \(right("parsed", 6))  \(right("valid", 6))  \(right("similarity", 10))  "
+        + "\(right("numbers", 7))  \(right("first token", 11))  \(right("total", 7))"
+    if withSpeech {
+        header += "  \(right("first audio", 11))  \(right("speech RTF", 10))"
     }
-    lines.append(row("All", results))
+    var lines = [header]
+    for language in languages {
+        lines.append(row(language, results.filter { $0.language == language }, withSpeech: withSpeech))
+    }
+    lines.append(row("All", results, withSpeech: withSpeech))
 
     let numberPhrases = results.filter { $0.numbersRight != nil }
     if !numberPhrases.isEmpty {
@@ -135,17 +149,25 @@ public func summary(of results: [FixtureResult]) -> [String] {
     return lines
 }
 
-private func row(_ name: String, _ results: [FixtureResult]) -> String {
+private func row(_ name: String, _ results: [FixtureResult], withSpeech: Bool) -> String {
     let transcribed = results.filter(\.hasTranscript)
     let similarities = transcribed.compactMap(\.similarity)
     let numbers = results.compactMap(\.numbersRight)
     let meanSimilarity = similarities.isEmpty ? "-" : String(format: "%.2f", similarities.reduce(0, +) / Double(similarities.count))
     let numbersCell = numbers.isEmpty ? "-" : "\(numbers.filter { $0 }.count)/\(numbers.count)"
-    return "\(left(name, 9))  \(right("\(transcribed.count)/\(results.count)", 6))  "
+    var line = "\(left(name, 9))  \(right("\(transcribed.count)/\(results.count)", 6))  "
         + "\(right("\(results.filter { $0.status == .ok }.count)/\(results.count)", 6))  "
         + "\(right(meanSimilarity, 10))  \(right(numbersCell, 7))  "
         + "\(right(seconds(median(results.compactMap(\.firstTokenSeconds))), 11))  "
         + "\(right(seconds(median(results.compactMap(\.modelSeconds))), 7))"
+    if withSpeech {
+        // Real-time factor: synthesis time over audio length. Under 1 is faster than speech.
+        let synthesis = results.compactMap(\.synthesisSeconds).joined().reduce(0, +)
+        let audio = results.compactMap(\.audioSeconds).reduce(0, +)
+        let rtf = audio > 0 ? String(format: "%.2f", synthesis / audio) : "-"
+        line += "  \(right(seconds(median(results.compactMap(\.firstAudioSeconds))), 11))  \(right(rtf, 10))"
+    }
+    return line
 }
 
 func median(_ values: [Double]) -> Double? {
