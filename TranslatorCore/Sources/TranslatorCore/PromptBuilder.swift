@@ -5,9 +5,10 @@
 public struct PromptBuilder: Sendable {
     /// Each context text is cut to this many characters, counted in Unicode
     /// scalars like Python's len().
-    public var truncateChars: Int
+    public let truncateChars: Int
 
     public init(truncateChars: Int = 200) {
+        precondition(truncateChars >= 0, "truncateChars must not be negative")
         self.truncateChars = truncateChars
     }
 

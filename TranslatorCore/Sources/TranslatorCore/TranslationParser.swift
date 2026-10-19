@@ -1,3 +1,4 @@
+/// Gemma's answer for one phrase: what was heard, and its translation.
 public struct ParsedTranslation: Equatable, Sendable {
     public let source: String
     public let target: String
@@ -9,8 +10,11 @@ public struct ParsedTranslation: Equatable, Sendable {
 }
 
 public enum TranslationParseError: Error, Equatable {
+    /// The answer was empty or only whitespace.
     case emptyOutput
+    /// No line has a "Label: value" shape with a non-empty value.
     case noLabeledLine
+    /// There was a translation line but nothing before it to use as the transcript.
     case emptySource
 }
 
@@ -19,6 +23,10 @@ public enum TranslationParseError: Error, Equatable {
 /// translation, and everything before it is the transcript, with an optional
 /// label stripped. Gemma sometimes labels the source line and sometimes leaves
 /// it bare.
+///
+/// Known differences from the svc, for text the model doesn't produce: Swift's Regex
+/// matches whole characters rather than code points, and the line split doesn't
+/// break on U+001C–U+001E.
 public enum TranslationParser {
     public static func parse(_ raw: String) throws -> ParsedTranslation {
         let lines = raw.split(whereSeparator: \.isNewline)
@@ -48,7 +56,11 @@ public enum TranslationParser {
     /// Same pattern as the svc: `^\s*([A-Za-z][A-Za-z\s.()]*?)\s*:\s*(.*)$`. The
     /// punctuation in the label class tolerates qualified labels like "English (US):".
     static func labeledValue(_ line: String) -> String? {
-        guard let match = line.wholeMatch(of: #/\s*([A-Za-z][A-Za-z\s.()]*?)\s*:\s*(.*)/#) else {
+        // A line without a colon can't match. Checking first also avoids the pattern's
+        // slow backtracking on long runs of spaces.
+        guard line.contains(":" as Character),
+              let match = line.wholeMatch(of: #/\s*([A-Za-z][A-Za-z\s.()]*?)\s*:\s*(.*)/#)
+        else {
             return nil
         }
         return String(match.output.2).trimmed
