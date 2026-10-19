@@ -22,7 +22,9 @@ public final class LiteRTGemmaModel: TranslationModel {
 
         public var backend = Backend.gpu
         public var activation = Activation.automatic
-        /// LiteRT-LM's token budget: prompts, audio and output must fit in it.
+        /// LiteRT-LM's token budget: prompts, audio and output must fit in it. The worst
+        /// case measured is about 1,650: 10 context phrases of 200 characters, 8 s of audio
+        /// and 256 output tokens.
         public var maxNumTokens = 2048
         public var maxOutputTokens = 256
         public var topK = 64
@@ -134,6 +136,8 @@ public final class LiteRTGemmaModel: TranslationModel {
                 let message = Message(contents: settings.userContents(userPrompt: userPrompt, audioWAV: audioWAV))
                 let stream = try lease.start { $0.sendMessageStream(message, maxOutputTokens: settings.maxOutputTokens) }
                 for try await chunk in stream {
+                    // Text after a cancel means LiteRT-LM may have lost it, so send it again.
+                    if lease.resendCancelIfNeeded() { continue }
                     onText(chunk.toString)
                 }
                 await lease.release()

@@ -1,9 +1,10 @@
 import Foundation
+import os
 
 /// Holds our only reference to one phrase's LiteRT-LM conversation, and frees it
 /// safely. Generic so the rules can be tested without the model.
 ///
-/// It works around two things LiteRT-LM 0.18.0 does:
+/// It works around three things LiteRT-LM 0.18.0 does:
 /// - **Freeing on the wrong thread stalls the engine.** The stream's final callback
 ///   releases its own reference to the conversation. If that is the last one, the
 ///   conversation is destroyed on LiteRT-LM's callback thread. Its destructor then
@@ -12,6 +13,9 @@ import Foundation
 /// - **An early cancel finds nothing to stop.** A cancel that lands before the
 ///   message is queued does nothing. `start` refuses to begin after a cancel, and
 ///   re-sends a cancel that arrived while it was starting.
+/// - **A cancel between prefill and decode is lost.** Decode starts with a fresh
+///   cancel flag, so `resendCancelIfNeeded()` sends the cancel again whenever text
+///   still arrives after one.
 final class ConversationLease<Object: AnyObject & Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var object: Object?  // guarded by lock
@@ -46,19 +50,38 @@ final class ConversationLease<Object: AnyObject & Sendable>: @unchecked Sendable
         }
     }
 
-    /// Frees the object on this task once every other reference is gone. Call it
-    /// after the stream has ended.
-    func release() async {
-        for _ in 0..<5_000 {
-            let released = lock.withLock {
-                guard object == nil || isKnownUniquelyReferenced(&object) else { return false }
-                object = nil
-                return true
-            }
-            if released { return }
-            try? await Task.sleep(for: .milliseconds(1))
+    /// Whether the lease was cancelled. If it was, the cancel is sent again, in case
+    /// LiteRT-LM lost it between prefill and decode.
+    func resendCancelIfNeeded() -> Bool {
+        let (cancelled, object) = lock.withLock { (isCancelled, isCancelled ? self.object : nil) }
+        if let object {
+            sendCancel(object)
         }
-        // Still shared after 5 s, which shouldn't happen. Let the other owner free it.
+        return cancelled
+    }
+
+    /// Frees the object on this task once every other reference is gone. Call it
+    /// after the stream has ended. It waits even in a cancelled task, because letting
+    /// go early is what stalls the engine.
+    func release(timeout: Duration = .seconds(5)) async {
+        let deadline = ContinuousClock.now + timeout
+        repeat {
+            // Taken out under the lock but freed after it: the native teardown takes a while.
+            let taken: Object?? = lock.withLock {
+                guard object == nil || isKnownUniquelyReferenced(&object) else { return nil }
+                defer { object = nil }
+                return .some(object)
+            }
+            if taken != nil { return }
+            // Not Task.sleep, which returns at once in a cancelled task.
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(1)) { continuation.resume() }
+            }
+        } while ContinuousClock.now < deadline
+        // Still shared, which shouldn't happen. The other owner frees it; if that's
+        // LiteRT-LM's callback, the engine stalls.
+        Logger(subsystem: "TranslatorEngines", category: "GemmaEngine")
+            .fault("A conversation was still shared when its release timed out")
         lock.withLock { object = nil }
     }
 }

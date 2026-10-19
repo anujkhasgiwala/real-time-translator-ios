@@ -12,6 +12,14 @@ import Testing
         #expect(!settings.audioFirst)
     }
 
+    @Test func samplingFollowsTheSpec() {
+        let settings = LiteRTGemmaModel.Settings()
+        #expect(settings.maxOutputTokens == 256)
+        #expect(settings.topK == 64)
+        #expect(settings.topP == 0.95)
+        #expect(settings.temperature == 1.0)
+    }
+
     @Test func activationMapsToLiteRT() {
         var settings = LiteRTGemmaModel.Settings()
         #expect(settings.activationDataType == nil)

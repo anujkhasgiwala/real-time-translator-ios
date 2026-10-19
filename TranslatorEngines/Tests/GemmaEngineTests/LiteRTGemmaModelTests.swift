@@ -29,6 +29,7 @@ struct LiteRTGemmaModelTests {
         let model = try await RealModel.load(maxOutputTokens: 1024)
         let (firstText, firstTextSink) = AsyncStream.makeStream(of: Void.self)
         let generation = Task {
+            defer { firstTextSink.finish() }  // so a phrase that ends without text fails fast
             try await model.generate(
                 audioWAV: try RealModel.fixture("en-05"),
                 systemPrompt: Self.longAnswer,
@@ -45,6 +46,25 @@ struct LiteRTGemmaModelTests {
 
         let parsed = try await RealModel.translateHotelPhrase(model)
         #expect(parsed.source.lowercased().contains("hotel"))
+    }
+
+    @Test func aCancelBeforeOrDuringPrefillStillStopsLiteRT() async throws {
+        let model = try await RealModel.load(maxOutputTokens: 1024)
+        // 0 ms lands before the message is queued; the others land during prefill.
+        for delay in [0, 100, 300] {
+            let generation = Task {
+                try await model.generate(
+                    audioWAV: try RealModel.fixture("en-05"),
+                    systemPrompt: Self.longAnswer,
+                    userPrompt: "Begin."
+                ) { _ in }
+            }
+            try await Task.sleep(for: .milliseconds(delay))
+            let cancelledAt = ContinuousClock.now
+            generation.cancel()
+            await #expect(throws: CancellationError.self) { try await generation.value }
+            #expect(cancelledAt.duration(to: .now) < .seconds(2), "cancelled after \(delay) ms")
+        }
     }
 
     @Test func droppingTheStreamStopsLiteRT() async throws {

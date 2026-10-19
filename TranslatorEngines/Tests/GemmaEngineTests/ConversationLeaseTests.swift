@@ -27,31 +27,77 @@ import Testing
         #expect(cancels.entries == ["cancel", "cancel"])
     }
 
+    @Test func aCancelIsSentAgainWhenTextStillArrivesAfterIt() {
+        let cancels = Log()
+        let lease = ConversationLease(Tracked(), cancel: { _ in cancels.append("cancel") })
+        #expect(!lease.resendCancelIfNeeded())
+        lease.cancel()
+        // Decode starts with a fresh cancel flag, so the first cancel can be lost.
+        #expect(lease.resendCancelIfNeeded())
+        #expect(cancels.entries == ["cancel", "cancel"])
+    }
+
     @Test func releaseFreesTheObjectWhenNothingElseHoldsIt() async {
         let log = Log()
-        let lease = ConversationLease(Tracked { log.append("freed") }, cancel: { _ in })
-        await lease.release()
+        let lease = ConversationLease(Tracked { log.append("freed by \(FreedBy.side)") }, cancel: { _ in })
+        await FreedBy.$side.withValue("release()") { await lease.release() }
         log.append("released")
-        #expect(log.entries == ["freed", "released"])
+        #expect(log.entries == ["freed by release()", "released"])
     }
 
     @Test func releaseWaitsForTheOtherOwnerAndFreesTheObjectItself() async {
         let log = Log()
-        var object: Tracked? = Tracked { log.append("freed") }
-        let lease = ConversationLease(object!, cancel: { _ in })
-        // Stands in for LiteRT-LM's stream callback, which lets go of its reference late.
-        let callback = Holder(object!)
-        object = nil
+        let (lease, callback) = sharedLease(log)
         Task.detached {
             try? await Task.sleep(for: .milliseconds(50))
             log.append("callback let go")
             callback.drop()
         }
-        await lease.release()
+        await FreedBy.$side.withValue("release()") { await lease.release() }
         log.append("released")
         // Freed inside release(), after the callback let go: never on the callback's side.
-        #expect(log.entries == ["callback let go", "freed", "released"])
+        #expect(log.entries == ["callback let go", "freed by release()", "released"])
     }
+
+    @Test func releaseWaitsEvenInACancelledTask() async {
+        let log = Log()
+        let (lease, callback) = sharedLease(log)
+        Task.detached {
+            try? await Task.sleep(for: .milliseconds(50))
+            log.append("callback let go")
+            callback.drop()
+        }
+        let releasing = Task {
+            // As a reader moved into a task group could be.
+            withUnsafeCurrentTask { $0?.cancel() }
+            await FreedBy.$side.withValue("release()") { await lease.release() }
+        }
+        await releasing.value
+        #expect(log.entries == ["callback let go", "freed by release()"])
+    }
+
+    @Test func releaseGivesUpAfterItsTimeout() async {
+        let log = Log()
+        let (lease, callback) = sharedLease(log)
+        let start = ContinuousClock.now
+        await FreedBy.$side.withValue("release()") { await lease.release(timeout: .milliseconds(100)) }
+        #expect(start.duration(to: .now) >= .milliseconds(100))
+        #expect(log.entries.isEmpty)
+        callback.drop()
+        #expect(log.entries == ["freed by the other owner"])
+    }
+}
+
+/// Which side dropped the last reference, read when the object is freed.
+private enum FreedBy {
+    @TaskLocal static var side = "the other owner"
+}
+
+/// A lease whose object is also held by a stand-in for LiteRT-LM's stream callback,
+/// which lets go of its reference late.
+private func sharedLease(_ log: Log) -> (ConversationLease<Tracked>, Holder) {
+    let object = Tracked { log.append("freed by \(FreedBy.side)") }
+    return (ConversationLease(object, cancel: { _ in }), Holder(object))
 }
 
 private final class Tracked: Sendable {
