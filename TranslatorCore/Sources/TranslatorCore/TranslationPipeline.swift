@@ -16,13 +16,14 @@ public enum PipelineEvent: Equatable, Sendable {
     case speechSkipped(phraseID: Int, sentenceIndex: Int)
     /// Every sentence of the phrase has been synthesized or skipped.
     case speechDone(phraseID: Int)
-    /// The model threw for this phrase.
+    /// The model threw for this phrase. `message` is the raw error description, for
+    /// Diagnostics; the UI shows its own text.
     case modelError(phraseID: Int, message: String)
     /// Too many model errors in a row. The pipeline has stopped.
     case fatal(message: String)
 }
 
-public struct TranscriptEntry: Equatable, Sendable {
+public struct TranscriptEntry: Equatable, Sendable, Identifiable {
     public let phraseID: Int
     public let source: String
     public let target: String
@@ -32,6 +33,17 @@ public struct TranscriptEntry: Equatable, Sendable {
     public let firstTokenSeconds: Double?
     /// From submit to the model finishing.
     public let modelSeconds: Double
+
+    public var id: Int { phraseID }
+
+    public init(phraseID: Int, source: String, target: String, isValid: Bool, firstTokenSeconds: Double?, modelSeconds: Double) {
+        self.phraseID = phraseID
+        self.source = source
+        self.target = target
+        self.isValid = isValid
+        self.firstTokenSeconds = firstTokenSeconds
+        self.modelSeconds = modelSeconds
+    }
 }
 
 public struct SpeechChunk: Equatable, Sendable {
@@ -40,6 +52,14 @@ public struct SpeechChunk: Equatable, Sendable {
     public let text: String
     public let audio: SynthesizedAudio
     public let synthesisSeconds: Double
+
+    public init(phraseID: Int, sentenceIndex: Int, text: String, audio: SynthesizedAudio, synthesisSeconds: Double) {
+        self.phraseID = phraseID
+        self.sentenceIndex = sentenceIndex
+        self.text = text
+        self.audio = audio
+        self.synthesisSeconds = synthesisSeconds
+    }
 }
 
 /// The svc's per-phrase flow, run on the phone.
@@ -48,9 +68,19 @@ public struct SpeechChunk: Equatable, Sendable {
 /// parse, validate, remember. Stage 2 (speech) synthesizes each translation
 /// sentence by sentence, in order. Stage 1 can start the next phrase while
 /// stage 2 is still working on the previous one.
+///
+/// How the app uses it:
+/// - **One consumer.** Consume `events` from one long-lived task owned by the session,
+///   never from a view's `.task`. Two consumers would split the events between them.
+/// - **One submitter.** Submit phrases from one sequential task. Separate
+///   `Task { await submit(...) }` calls don't keep their order. Phrase ids restart at 1
+///   for each pipeline.
+/// - **Always stop.** Call `stop()` on every way out of a session. As a safety net,
+///   cancelling the consumer of `events`, or releasing the pipeline, stops the work too.
 public actor TranslationPipeline {
     public struct Configuration: Sendable {
         public var direction: Direction
+        /// The sample rate of the submitted PCM, written into each phrase's WAV.
         public var inputSampleRate = 16_000
         public var maxConsecutiveModelErrors = 3
         public var contextSize = ConversationContext.defaultMaxPhrases
@@ -64,7 +94,11 @@ public actor TranslationPipeline {
         }
     }
 
-    /// Single-consumer stream of everything the pipeline does. Ends on `stop()`.
+    /// Single-consumer stream of everything the pipeline does. It ends on `stop()`.
+    ///
+    /// Events produced before `stop()` can still be delivered after it returns, so the
+    /// session should ignore events once it has stopped. The buffer is unbounded; a
+    /// consumer that keeps reading keeps it small (speech audio is about 96 KB a second).
     public nonisolated let events: AsyncStream<PipelineEvent>
 
     private let eventSink: AsyncStream<PipelineEvent>.Continuation
@@ -84,14 +118,29 @@ public actor TranslationPipeline {
             configuration.direction.source != configuration.direction.target,
             "source and target languages must differ"
         )
+        precondition(configuration.inputSampleRate > 0, "inputSampleRate must be positive")
+        precondition(configuration.maxConsecutiveModelErrors > 0, "maxConsecutiveModelErrors must be positive")
         self.model = model
         self.voice = voice
         self.configuration = configuration
         self.context = ConversationContext(maxPhrases: configuration.contextSize)
         (events, eventSink) = AsyncStream.makeStream(of: PipelineEvent.self)
+        // A cancelled consumer can never read events again, so stop the work.
+        eventSink.onTermination = { [weak self] termination in
+            guard case .cancelled = termination else { return }
+            Task { await self?.stop() }
+        }
     }
 
-    /// Queues a finished phrase (16 kHz mono PCM). Returns its id, or nil once stopped.
+    /// Released without `stop()`: end the stage loops and `events`, so nothing waits forever.
+    deinit {
+        phraseSink?.finish()
+        speechSink?.finish()
+        stageTasks.forEach { $0.cancel() }
+        eventSink.finish()
+    }
+
+    /// Queues a finished phrase (mono PCM at `inputSampleRate`). Returns its id, or nil once stopped.
     @discardableResult
     public func submit(_ samples: [Int16]) -> Int? {
         guard !isStopped else { return nil }
@@ -103,6 +152,11 @@ public actor TranslationPipeline {
     }
 
     /// Cancels in-flight work and ends `events`. Safe to call more than once.
+    ///
+    /// - **After it returns:** nothing new is produced, but events already produced
+    ///   may still be delivered.
+    /// - **The engines go idle a little later:** LiteRT-LM within about 30 ms, and
+    ///   Kokoro once its current sentence is done.
     public func stop() {
         guard !isStopped else { return }
         isStopped = true
@@ -124,10 +178,10 @@ public actor TranslationPipeline {
         self.phraseSink = phraseSink
         self.speechSink = speechSink
         stageTasks = [
-            Task { [weak self] in
+            Task(priority: .userInitiated) { [weak self] in
                 for await phrase in phrases { await self?.translate(phrase) }
             },
-            Task { [weak self] in
+            Task(priority: .userInitiated) { [weak self] in
                 for await item in speech { await self?.speak(item) }
             },
         ]
@@ -151,7 +205,8 @@ public actor TranslationPipeline {
                 raw += delta
             }
         } catch {
-            guard !isStopped, !Task.isCancelled, !(error is CancellationError) else { return }
+            // A cancellation the pipeline didn't cause is a model error like any other.
+            guard !isStopped, !Task.isCancelled else { return }
             recordModelError(error, phraseID: phrase.id)
             return
         }

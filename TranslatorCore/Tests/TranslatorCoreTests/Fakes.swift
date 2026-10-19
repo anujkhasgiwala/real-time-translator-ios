@@ -12,6 +12,7 @@ final class FakeModel: TranslationModel, @unchecked Sendable {
 
     private let lock = NSLock()
     private var recordedCalls: [Call] = []
+    private var recordedTerminations: [String] = []
     private let respond: @Sendable (Int) async throws -> String
 
     init(respond: @escaping @Sendable (Int) async throws -> String) {
@@ -23,6 +24,8 @@ final class FakeModel: TranslationModel, @unchecked Sendable {
     }
 
     var calls: [Call] { lock.withLock { recordedCalls } }
+    /// How each stream ended: "cancelled" or "finished".
+    var terminations: [String] { lock.withLock { recordedTerminations } }
 
     func translate(audioWAV: Data, systemPrompt: String, userPrompt: String) -> AsyncThrowingStream<String, Error> {
         let index = lock.withLock {
@@ -43,7 +46,11 @@ final class FakeModel: TranslationModel, @unchecked Sendable {
                     continuation.finish(throwing: error)
                 }
             }
-            continuation.onTermination = { _ in task.cancel() }
+            continuation.onTermination = { [weak self] reason in
+                let name = if case .cancelled = reason { "cancelled" } else { "finished" }
+                self?.lock.withLock { self?.recordedTerminations.append(name) }
+                task.cancel()
+            }
         }
     }
 }

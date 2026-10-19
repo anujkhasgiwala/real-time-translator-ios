@@ -67,10 +67,12 @@ import Testing
         let recorder = EventRecorder(pipeline.events)
         for _ in 0..<5 { await pipeline.submit(samplePhrase) }
 
-        let events = try await recorder.wait { events in
+        try await recorder.wait { events in
             events.filter { $0.isModelError || $0 == .noSpeech(phraseID: 3) }.count == 5
         }
-        #expect(!events.contains { $0.isFatal })
+        await pipeline.stop()
+        try await recorder.wait { _ in recorder.hasEnded }
+        #expect(!recorder.events.contains { $0.isFatal })
     }
 
     @Test func stopCancelsInFlightWorkAndEndsEvents() async throws {
@@ -85,12 +87,56 @@ import Testing
         await pipeline.submit(samplePhrase)
         try await recorder.wait { $0.contains(.translating(phraseID: 1)) }
         await pipeline.stop()
+        // stop() reached the model's stream while the model was still held at the gate.
+        #expect(model.terminations == ["cancelled"])
         await gate.open()
         try await recorder.wait { _ in recorder.hasEnded }
         try await Task.sleep(for: .milliseconds(50))
 
         #expect(recorder.events == [.translating(phraseID: 1)])
         #expect(await pipeline.submit(samplePhrase) == nil)
+    }
+
+    @Test func theNextPhraseSeesThePreviousOneAsContextWhileItIsStillSpoken() async throws {
+        let gate = Gate()
+        let voice = FakeVoice { _, _ in
+            await gate.wait()
+            return SynthesizedAudio(samples: [0], sampleRate: 24_000)
+        }
+        let model = FakeModel(answers: ["English: one\nSpanish: uno.", "English: two\nSpanish: dos."])
+        let pipeline = makePipeline(model: model, voice: voice)
+        let recorder = EventRecorder(pipeline.events)
+
+        await pipeline.submit(samplePhrase)
+        await pipeline.submit(samplePhrase)
+        // Phrase 1 is still held in speech when phrase 2 is translated, yet it's already context.
+        try await recorder.wait { $0.contains { $0.transcript?.phraseID == 2 } }
+        #expect(model.calls[1].user.hasSuffix("Previous Context: English: one Spanish: uno."))
+
+        await gate.open()
+        await pipeline.stop()
+    }
+
+    @Test func cancellingTheEventConsumerStopsThePipeline() async throws {
+        let pipeline = makePipeline(model: FakeModel(answers: [""]))
+        let consumer = Task { for await _ in pipeline.events {} }
+        consumer.cancel()
+        await consumer.value
+        // The stop runs in a task of its own, so allow it a moment.
+        let deadline = ContinuousClock.now + .seconds(2)
+        while await pipeline.submit(samplePhrase) != nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await pipeline.submit(samplePhrase) == nil)
+    }
+
+    @Test func releasingThePipelineEndsEvents() async throws {
+        var pipeline: TranslationPipeline? = makePipeline(model: FakeModel(answers: [""]))
+        let recorder = EventRecorder(pipeline!.events)
+        await pipeline!.submit(samplePhrase)
+        try await recorder.wait { $0.contains(.noSpeech(phraseID: 1)) }
+        pipeline = nil
+        try await recorder.wait { _ in recorder.hasEnded }
     }
 
     @Test func stopDuringSpeechDropsTheRemainingSentences() async throws {
