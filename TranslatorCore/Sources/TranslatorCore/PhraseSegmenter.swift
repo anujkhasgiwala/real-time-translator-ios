@@ -6,7 +6,8 @@
 ///   phrase to 8 s cuts it;
 /// - a finished phrase that's quiet overall is dropped, so the model never gets pure noise.
 ///
-/// Time is counted in samples, so the hang and the cap stay exact for any chunk size.
+/// Time is counted in samples, so the hang and the cap don't drift with the chunk
+/// size; they fire on the first chunk that reaches them.
 /// Whether a chunk is speech is decided by its RMS, though, so only 100 ms chunks
 /// (1600 samples at 16 kHz) reproduce the web UI's decisions. The audio layer should
 /// feed chunks of exactly that size.
@@ -30,6 +31,10 @@ public struct PhraseSegmenter: Sendable {
             self.silenceThreshold = silenceThreshold
             self.silenceHangMs = silenceHangMs
             self.maxPhraseMs = maxPhraseMs
+            precondition(
+                silenceHangSamples > 0 && maxPhraseSamples > 0,
+                "silenceHangMs and maxPhraseMs must each be at least one sample long"
+            )
         }
 
         var silenceHangSamples: Int { silenceHangMs * sampleRate / 1000 }

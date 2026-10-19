@@ -59,6 +59,16 @@ private func feed(_ segmenter: inout PhraseSegmenter, _ chunks: [[Int16]]) -> [[
         #expect(segmenter.isCapturing)
     }
 
+    @Test func pausesCountTowardTheCap() {
+        var segmenter = PhraseSegmenter()
+        // 300 ms of speech, then a 300 ms pause, repeated: the hang never fires, and the
+        // pauses count toward the 8 s, as in the web UI, so the 80th chunk (speech) cuts it.
+        let cycle = tone(loud, ms: 300) + tone(0, ms: 300)
+        let phrases = feed(&segmenter, Array(repeating: cycle, count: 14).flatMap { $0 })
+        #expect(phrases.count == 1)
+        #expect(phrases.first?.count == 80 * chunkSize)
+    }
+
     @Test func aQuietPhraseIsDropped() {
         var segmenter = PhraseSegmenter()
         // One chunk just above the threshold (≈0.011), then the hang: overall RMS ≈ 0.005.
