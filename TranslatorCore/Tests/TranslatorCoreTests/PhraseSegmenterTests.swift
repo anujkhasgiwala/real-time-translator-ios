@@ -86,4 +86,29 @@ private func feed(_ segmenter: inout PhraseSegmenter, _ chunks: [[Int16]]) -> [[
         #expect(feed(&segmenter, tone(loud, ms: 500) + tone(0, ms: 400)).isEmpty)
         #expect(!segmenter.isCapturing)
     }
+
+    @Test func capFollowsTheRealChunkLength() {
+        var segmenter = PhraseSegmenter()
+        // 1000 samples = 62.5 ms, so 8 s is exactly 128 chunks.
+        let chunk = [Int16](repeating: loud, count: 1000)
+        let phrases = (0..<130).compactMap { _ in segmenter.process(chunk) }
+        #expect(phrases.first?.count == 128_000)
+    }
+
+    @Test func silenceHangFollowsTheRealChunkLength() {
+        var segmenter = PhraseSegmenter()
+        _ = segmenter.process([Int16](repeating: loud, count: chunkSize))
+        // 24 samples = 1.5 ms, so the 267th silent chunk passes 400 ms (6,400 samples).
+        let silence = [Int16](repeating: 0, count: 24)
+        let endingChunk = (1...300).first { _ in segmenter.process(silence) != nil }
+        #expect(endingChunk == 267)
+    }
+
+    @Test func loudnessExactlyAtTheThresholdCountsAsSpeech() {
+        // 16384 / 32768 = 0.5 exactly, so the chunk's RMS equals the threshold.
+        var segmenter = PhraseSegmenter(configuration: .init(silenceThreshold: 0.5))
+        #expect(segmenter.process(Array(repeating: 16384, count: chunkSize)) == nil)
+        #expect(segmenter.isCapturing)                  // the per-chunk test is >=
+        #expect(segmenter.flush()?.count == chunkSize)  // the whole-phrase gate is >=
+    }
 }
