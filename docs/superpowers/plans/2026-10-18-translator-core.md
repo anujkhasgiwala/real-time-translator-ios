@@ -11,13 +11,14 @@
 
 **Spec:** `docs/superpowers/specs/2026-10-18-ios-on-device-translator-design.md` (sections 3, 4, 9).
 
-**Status:** Tasks 1–8 are done. Review follow-ups changed their code after it landed:
+**Status:** Done. All 10 tasks have landed, and review follow-ups changed their code afterwards:
 - d0ccc46, e7a702d, 69e1cd0 and 3d95d5d, the last of which added the `preserveNumbers` prompt option;
 - c253d94;
-- 7b1ca14, where `PhraseSegmenter` now counts samples instead of rounded milliseconds;
-- f94ce00.
+- 7b1ca14 and 2564757, where `PhraseSegmenter` now counts samples instead of rounded milliseconds;
+- f94ce00;
+- 01043be and 3eb4d33, where `TranslationPipeline` stops when its consumer or owner goes away, and its settings are tested.
 
-The repo, not the code blocks below, is the reference for those files.
+The repo, not the code blocks below, is the reference for every file. Don't re-run a task: its "Create" steps would undo those follow-ups.
 
 ---
 
@@ -28,7 +29,7 @@ The repo, not the code blocks below, is the reference for those files.
 - **Running tests:** always use `scripts/test-core.sh` (created in Task 1). With only the Command Line Tools installed, SwiftPM's default build system fails to start and Swift Testing isn't on the default search paths, so the script adds the right flags. Extra arguments are passed to `swift test`, e.g. `scripts/test-core.sh --filter PromptBuilderTests`.
 - **Source of truth for behavior:**
   - `../real-time-translator-svc/translator_svc/prompts.py` and `service.py` (svc logic);
-  - `../real-time-translator-ui/src/js/widgets/hello/translator/useTranslatorSession.ts` (phrase detection).
+  - `../real-time-translator-ui/src/translator/useTranslatorSession.ts` (phrase detection; at `src/js/widgets/hello/translator/` on the UI repo's `master` branch).
 
   Port behavior exactly unless a task says otherwise.
 - **Text lengths:** wherever the svc used Python's `len()` or slicing on text, use `unicodeScalars` counts, so the thresholds mean the same thing.

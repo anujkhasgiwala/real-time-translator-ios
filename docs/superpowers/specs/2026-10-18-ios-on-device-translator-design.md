@@ -41,9 +41,9 @@ real-time-translator-ios/
     Setup/                    first-launch downloads, driving TranslatorEngines' ModelStore
     Session/                  TranslatorSession (@Observable glue: audio ↔ core ↔ UI)
   TranslatorCore/             Swift package with no UIKit or AVFoundation; tested on the Mac
-    Sources/TranslatorCore/   Language, PromptBuilder, TranslationParser, TranslationValidator,
-                              ConversationContext, PhraseSegmenter, SentenceSplitter, WAVEncoder,
-                              WAVDecoder, TranslationPipeline, Protocols
+    Sources/TranslatorCore/   Language, Text, PCM, PromptBuilder, TranslationParser,
+                              TranslationValidator, ConversationContext, PhraseSegmenter,
+                              SentenceSplitter, WAVEncoder, WAVDecoder, TranslationPipeline, Protocols
     Tests/
   TranslatorEngines/          Swift package for iOS and macOS, so the Gemma adapter is tested on the Mac
     Sources/GemmaEngine/      LiteRTGemmaModel (TranslationModel), ConversationLease
@@ -90,7 +90,7 @@ Everything the svc did lives in TranslatorCore and is tested with fakes: prompti
 3. **Half-duplex.** While a translation is playing, and for 250 ms after, mic chunks are discarded so the phone never translates its own voice. If a phrase is in progress when playback starts, it ends there and is sent.
 4. **Stage 1: Gemma** (one phrase at a time, GPU).
    - **Prompt and run.** Build the prompts from `ConversationContext` and encode the phrase as a 16 kHz WAV.
-     - **Prompt text:** the svc's, plus one directive the app adds (`preserveNumbers`, on by default): "4. NUMBERS: Keep every number, time, price, and date exactly as spoken. Never change a number while translating." On the Mac, it raised E2B's number accuracy from 91 to 97 of 100 runs.
+     - **Prompt text:** the svc's, plus one directive the app adds (`preserveNumbers`, on by default): "4. NUMBERS: Keep every number, time, price, and date exactly as spoken. Never change a number while translating." On the Mac, it raised E2B's number accuracy from 92 to 97 out of 100 answers (`docs/phase0-mac-results.md`).
      - **Sampling:** thinking off, at most 256 tokens, temperature 1.0, top-k 64 and top-p 0.95. Each phrase gets a fresh seed, because LiteRT-LM's default seed is a fixed 0.
      - **Not used:** LiteRT-LM 0.18.0 has no min-p, and the repeat penalty stays off because two-line answers didn't repeat in Phase 0.
      - Stream the answer and accumulate the text.

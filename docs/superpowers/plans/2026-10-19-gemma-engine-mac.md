@@ -261,6 +261,8 @@ git commit -m "Add a WAV decoder that skips unknown chunks"
 
 ### Task 2: Accepted number renderings in the fixtures
 
+**Status:** done. This landed on `feature/translator-core` as 3aa6846, so `Fixtures/fixtures.json` already has these renderings. Skip to Task 3.
+
 Phase 0 showed that numbers are where Gemma 4 E2B goes wrong. A digits-only check can't tell a correct "twenty-five dollars" from a wrong "sette e quindici" (7:15). So each number phrase now lists the renderings of its number that count as right in the target language. The Python harness in `tools/mac-eval` ignores the new field.
 
 **Files:**
