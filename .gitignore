@@ -20,6 +20,19 @@ Config/Local.xcconfig
 *.litertlm
 *.onnx
 *.tar.bz2
+*.xnnpack_cache
+litert-cache-*/
+
+# Mac eval harness outputs and downloads (tools/mac-eval/README.md)
+tools/mac-eval/*.json
+tools/mac-eval/kokoro-out/
+voices.bin
+tokens.txt
+espeak-ng-data/
+
+# Python
+__pycache__/
+.venv/
 
 # macOS
 .DS_Store

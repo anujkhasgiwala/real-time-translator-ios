@@ -12,6 +12,8 @@ These scripts produced the Phase 0 results in [`docs/phase0-mac-results.md`](../
 ## Run
 
 ```bash
+SVC=../../../real-time-translator-svc     # the svc checkout (see Setup)
+ENGINE_VENV=/path/to/engine-venv          # the engine venv (see Setup)
 FX=../../Fixtures
 
 # Re-render the fixture WAVs (only when fixtures.json changes; uses macOS `say`)
@@ -28,6 +30,10 @@ PYTHONPATH=$SVC $SVC/.venv/bin/python score.py out.json --details
 # Kokoro: speak every fixture's text with the app's voice settings
 $ENGINE_VENV/bin/python kokoro_synth.py <kokoro-dir> $FX/fixtures.json kokoro-out/
 ```
+
+The outputs written here (`*.json`, `kokoro-out/` and `litert-cache-*/`) are git-ignored.
+
+`score.py`'s `digits` column checks the transcript: whether Gemma heard every digit in the fixture text. Whether numbers survive the translation is scored by `engine-eval` (`docs/superpowers/plans/2026-10-19-gemma-engine-mac.md`), against each fixture's `numbers` renderings.
 
 `run_gemma.py` also takes `--backend gpu`, `--order audio-first`, `--only en-01,it-07` and `--activation f16|f32`.
 

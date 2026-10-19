@@ -34,6 +34,7 @@ for r in results["runs"]:
                 sim = difflib.SequenceMatcher(None, norm(source), norm(r["text"])).ratio()
                 row["sim"].append(sim)
                 status = f"ok sim={sim:.2f}" + ("" if valid else " INVALID")
+                # Heard right: every number in the fixture text is in the transcript.
                 if any(ch.isdigit() for ch in r["text"]):
                     want = re.findall(r"\d+", r["text"])
                     row["digits"].append(all(d in source for d in want))
