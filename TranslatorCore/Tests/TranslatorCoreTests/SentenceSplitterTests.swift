@@ -28,4 +28,11 @@ import Testing
         #expect(SentenceSplitter.split("   ").isEmpty)
         #expect(SentenceSplitter.split("").isEmpty)
     }
+
+    @Test func keepsTheServicesSimpleRuleOnPurpose() {
+        // Naive like the svc: an abbreviation splits, and a quote after the period doesn't.
+        #expect(SentenceSplitter.split("Mr. Smith arrived.") == ["Mr.", "Smith arrived."])
+        #expect(SentenceSplitter.split("He said \"hi.\" Then left.") == ["He said \"hi.\" Then left."])
+        #expect(SentenceSplitter.split("One.\r\nTwo.") == ["One.", "Two."])
+    }
 }

@@ -1,6 +1,11 @@
 /// Splits a translation into sentences so speech can start after the first one.
 /// Same rule as the svc's `(?<=[.!?])\s+`: break at a whitespace run that
-/// follows a terminator. The Hindi danda (।) is added as a terminator.
+/// follows a terminator. The Hindi danda (।) is added as a terminator. Each piece
+/// is trimmed and empty pieces are dropped, as in the svc.
+///
+/// Known differences from the svc, for text the model doesn't produce: the scan
+/// works on whole characters, so a combining mark right after the whitespace at a
+/// break is dropped along with it, and U+001C–U+001F don't count as whitespace.
 public enum SentenceSplitter {
     static let terminators: Set<Character> = [".", "!", "?", "।"]
 
