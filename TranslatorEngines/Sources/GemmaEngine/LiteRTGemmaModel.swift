@@ -1,0 +1,157 @@
+import Foundation
+import LiteRTLM
+import TranslatorCore
+
+/// Gemma 4 (E2B or E4B, a `.litertlm` file) on LiteRT-LM, as the pipeline's
+/// `TranslationModel`.
+///
+/// One `Engine` holds the loaded weights for the life of this object. Each phrase
+/// gets a fresh `Conversation`: LiteRT-LM has no way to reset one, and the svc's
+/// context already travels in the user prompt.
+public final class LiteRTGemmaModel: TranslationModel {
+    public struct Settings: Sendable, Equatable {
+        public enum Backend: String, Sendable, CaseIterable {
+            case gpu, cpu
+        }
+
+        /// Activation precision. `automatic` lets LiteRT-LM choose (float16 on the GPU).
+        /// `float32` works around LiteRT-LM's float16 digit corruption on Metal.
+        public enum Activation: String, Sendable, CaseIterable {
+            case automatic, float16, float32
+        }
+
+        public var backend = Backend.gpu
+        public var activation = Activation.automatic
+        /// LiteRT-LM's token budget: prompts, audio and output must fit in it.
+        public var maxNumTokens = 2048
+        public var maxOutputTokens = 256
+        public var topK = 64
+        public var topP: Float = 0.95
+        public var temperature: Float = 1.0
+        /// nil draws a new seed for every phrase. LiteRT-LM's default is a fixed 0,
+        /// which makes the same audio always produce the same text.
+        public var seed: Int32?
+        /// Puts the audio before the text in the user message. The svc sends the text first.
+        public var audioFirst = false
+
+        public init() {}
+
+        var engineBackend: LiteRTLM.Backend {
+            backend == .gpu ? .gpu : .cpu()
+        }
+
+        var activationDataType: ActivationDataType? {
+            switch activation {
+            case .automatic: nil
+            case .float16: .float16
+            case .float32: .float32
+            }
+        }
+
+        func samplerSeed() -> Int {
+            Int(seed ?? Int32.random(in: 0...Int32.max))
+        }
+
+        func userContents(userPrompt: String, audioWAV: Data) -> [Content] {
+            let text = Content.text(userPrompt)
+            let audio = Content.audioData(audioWAV)
+            return audioFirst ? [audio, text] : [text, audio]
+        }
+    }
+
+    public let settings: Settings
+    private let engine: Engine
+
+    private init(engine: Engine, settings: Settings) {
+        self.engine = engine
+        self.settings = settings
+    }
+
+    /// Loads the model. This takes seconds, and longer the first time, while LiteRT-LM
+    /// fills `cacheDirectory`.
+    public static func load(
+        modelURL: URL,
+        cacheDirectory: URL,
+        settings: Settings = Settings()
+    ) async throws -> LiteRTGemmaModel {
+        try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        let engine = Engine(engineConfig: try EngineConfig(
+            modelPath: modelURL.path,
+            backend: settings.engineBackend,
+            audioBackend: .cpu(),  // LiteRT-LM runs Gemma's audio encoder on the CPU only.
+            maxNumTokens: settings.maxNumTokens,
+            cacheDir: cacheDirectory.path,
+            activationDataType: settings.activationDataType
+        ))
+        try await engine.initialize()
+        return LiteRTGemmaModel(engine: engine, settings: settings)
+    }
+
+    public func translate(audioWAV: Data, systemPrompt: String, userPrompt: String) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    try await generate(audioWAV: audioWAV, systemPrompt: systemPrompt, userPrompt: userPrompt) {
+                        continuation.yield($0)
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Runs one phrase, passing each piece of text to `onText`. Cancelling the calling
+    /// task stops LiteRT-LM. Either way, this returns only after LiteRT-LM has finished
+    /// with the phrase, so the engine is idle again.
+    func generate(
+        audioWAV: Data,
+        systemPrompt: String,
+        userPrompt: String,
+        onText: @escaping @Sendable (String) -> Void
+    ) async throws {
+        let settings = self.settings
+        let lease = ConversationLease(
+            try await engine.createConversation(with: ConversationConfig(
+                systemMessage: Message(systemPrompt, role: .system),
+                samplerConfig: try SamplerConfig(
+                    topK: settings.topK,
+                    topP: settings.topP,
+                    temperature: settings.temperature,
+                    seed: settings.samplerSeed()
+                ),
+                thinkingConfig: ThinkingConfig(enableThinking: false)
+            )),
+            cancel: { try? $0.cancel() }
+        )
+        // LiteRT-LM's stream stops yielding as soon as the task reading it is cancelled,
+        // but generation goes on until `cancel()` takes effect. So it's read to its end on
+        // a task that the caller's cancellation doesn't reach.
+        let reader = Task.detached {
+            do {
+                let message = Message(contents: settings.userContents(userPrompt: userPrompt, audioWAV: audioWAV))
+                let stream = try lease.start { $0.sendMessageStream(message, maxOutputTokens: settings.maxOutputTokens) }
+                for try await chunk in stream {
+                    onText(chunk.toString)
+                }
+                await lease.release()
+            } catch {
+                await lease.release()
+                throw error
+            }
+        }
+        do {
+            try await withTaskCancellationHandler {
+                try await reader.value
+            } onCancel: {
+                lease.cancel()
+            }
+        } catch {
+            // A cancelled phrase ends with LiteRT-LM's own "CANCELLED" error.
+            throw Task.isCancelled ? CancellationError() : error
+        }
+        try Task.checkCancellation()
+    }
+}
