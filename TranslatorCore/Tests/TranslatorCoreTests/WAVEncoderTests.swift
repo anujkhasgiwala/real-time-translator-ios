@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import TranslatorCore
+import TranslatorCore
 
 @Suite struct WAVEncoderTests {
     @Test func headerMatchesTheWebEncoder() {

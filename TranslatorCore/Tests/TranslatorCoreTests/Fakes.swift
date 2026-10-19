@@ -1,5 +1,5 @@
 import Foundation
-@testable import TranslatorCore
+import TranslatorCore
 
 /// Scripted TranslationModel. `respond(callIndex)` returns the model's whole
 /// answer, which is streamed back in 3-character pieces like the svc's FakeLLMClient.

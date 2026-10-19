@@ -13,6 +13,8 @@
 /// feed chunks of exactly that size.
 public struct PhraseSegmenter: Sendable {
     public struct Configuration: Sendable, Equatable {
+        /// The sample rate of the incoming PCM, which the hang and the cap are counted in.
+        /// Use the same value as the pipeline's `inputSampleRate`: both describe the same audio.
         public let sampleRate: Int
         /// Adjustable in Diagnostics, because voice processing changes the iPhone's mic levels.
         public var silenceThreshold: Double

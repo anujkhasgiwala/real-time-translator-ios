@@ -1,5 +1,5 @@
 import Testing
-@testable import TranslatorCore
+import TranslatorCore
 
 /// 100 ms chunks at 16 kHz, like the app's capture converter produces.
 private let chunkSize = 1600

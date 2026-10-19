@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import TranslatorCore
+import TranslatorCore
 
 let enToEs = Direction(source: .english, target: .spanish)
 /// 100 ms of audible 16 kHz PCM; the content doesn't matter to the fakes.
@@ -108,5 +108,42 @@ func makePipeline(model: FakeModel, voice: FakeVoice = FakeVoice()) -> Translati
         #expect(events.contains(.unintelligible(phraseID: 1, rawOutput: "just rambling without a label")))
         #expect(events.compactMap(\.transcript).isEmpty)
         #expect(await pipeline.rememberedPhrases.isEmpty)
+    }
+}
+
+@Suite struct TranslationPipelineConfigurationTests {
+    @Test func theSampleRatePromptsContextSizeAndValidatorAreUsed() async throws {
+        var configuration = TranslationPipeline.Configuration(direction: enToEs)
+        configuration.inputSampleRate = 24_000
+        configuration.prompts = PromptBuilder()
+        configuration.contextSize = 1
+        configuration.validator = TranslationValidator(minRatio: 0, maxRatio: 100, refusalPatterns: [])
+        // Phrase 2's ratio (22 / 2) fails the default validator but passes this one.
+        let model = FakeModel(answers: ["English: one\nSpanish: uno.", "English: hi\nSpanish: hola, ¿cómo estás hoy?", ""])
+        let pipeline = TranslationPipeline(model: model, voice: FakeVoice(), configuration: configuration)
+        let recorder = EventRecorder(pipeline.events)
+        for _ in 0..<3 { await pipeline.submit(samplePhrase) }
+        let events = try await recorder.wait { $0.contains(.noSpeech(phraseID: 3)) }
+
+        #expect(model.calls[0].wav == WAVEncoder.encode(samplePhrase, sampleRate: 24_000))
+        #expect(model.calls[0].system == PromptBuilder().build(context: [], direction: enToEs).system)
+        #expect(events.compactMap(\.transcript).map(\.isValid) == [true, true])
+        // A context of one phrase keeps only the latest.
+        #expect(await pipeline.rememberedPhrases == [Phrase(sourceText: "hi", targetText: "hola, ¿cómo estás hoy?")])
+        #expect(model.calls[2].user.hasSuffix("Previous Context: English: hi Spanish: hola, ¿cómo estás hoy?"))
+        await pipeline.stop()
+    }
+
+    @Test func theModelErrorLimitIsUsed() async throws {
+        struct Down: Error {}
+        var configuration = TranslationPipeline.Configuration(direction: enToEs)
+        configuration.maxConsecutiveModelErrors = 1
+        let pipeline = TranslationPipeline(model: FakeModel { _ in throw Down() }, voice: FakeVoice(), configuration: configuration)
+        let recorder = EventRecorder(pipeline.events)
+        await pipeline.submit(samplePhrase)
+
+        let events = try await recorder.wait { $0.contains { $0.isFatal } }
+        #expect(events.filter(\.isModelError).count == 1)
+        try await recorder.wait { _ in recorder.hasEnded }
     }
 }

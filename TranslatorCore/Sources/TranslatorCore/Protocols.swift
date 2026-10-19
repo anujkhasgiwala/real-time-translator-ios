@@ -15,6 +15,13 @@ public struct SynthesizedAudio: Equatable, Sendable {
     }
 }
 
+/// Prints the length instead of every sample, so logs and test failures stay readable.
+extension SynthesizedAudio: CustomStringConvertible {
+    public var description: String {
+        String(format: "%.2f s", durationSeconds) + " at \(sampleRate) Hz"
+    }
+}
+
 /// Runs an audio-capable LLM (Gemma 4) on one phrase.
 public protocol TranslationModel: Sendable {
     /// Streams the model's raw text for one phrase. `audioWAV` is a complete mono
@@ -23,11 +30,16 @@ public protocol TranslationModel: Sendable {
     /// It's called on the pipeline's actor, so it must return at once and do the work
     /// inside the stream. Ending the stream early, because the consumer is cancelled or
     /// drops it, must stop generation: wire the stream's `onTermination` to the engine.
+    ///
+    /// Each pipeline calls it one phrase at a time. Two pipelines sharing a model, say
+    /// across Stop and Start, can overlap briefly while the old phrase winds down, so a
+    /// call must work even when the previous one hasn't finished yet.
     func translate(audioWAV: Data, systemPrompt: String, userPrompt: String) -> AsyncThrowingStream<String, Error>
 }
 
-/// Turns one sentence into speech. It's called one sentence at a time and needn't
-/// support cancellation; a stopped pipeline drops the result.
+/// Turns one sentence into speech. Each pipeline calls it one sentence at a time, and
+/// it needn't support cancellation, since a stopped pipeline drops the result. Two
+/// pipelines sharing a voice, say across Stop and Start, can overlap briefly.
 public protocol SpeechSynthesizer: Sendable {
     func synthesize(_ text: String, language: Language) async throws -> SynthesizedAudio
 }

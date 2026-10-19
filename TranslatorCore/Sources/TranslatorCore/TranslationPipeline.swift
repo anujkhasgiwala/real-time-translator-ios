@@ -70,17 +70,22 @@ public struct SpeechChunk: Equatable, Sendable {
 /// stage 2 is still working on the previous one.
 ///
 /// How the app uses it:
+/// - **One pipeline per session.** A stopped pipeline stays stopped, so create a new one
+///   on each Start, sharing the loaded engines. That also starts the context afresh.
 /// - **One consumer.** Consume `events` from one long-lived task owned by the session,
 ///   never from a view's `.task`. Two consumers would split the events between them.
 /// - **One submitter.** Submit phrases from one sequential task. Separate
 ///   `Task { await submit(...) }` calls don't keep their order. Phrase ids restart at 1
 ///   for each pipeline.
-/// - **Always stop.** Call `stop()` on every way out of a session. As a safety net,
-///   cancelling the consumer of `events`, or releasing the pipeline, stops the work too.
+/// - **Always stop.** Call `stop()` on every way out of a session. As safety nets:
+///   - cancelling the consumer of `events` stops the work promptly, as `stop()` would;
+///   - releasing the pipeline ends `events` once the phrase in flight finishes. That
+///     phrase isn't cancelled, and its speech may be dropped.
 public actor TranslationPipeline {
     public struct Configuration: Sendable {
         public var direction: Direction
-        /// The sample rate of the submitted PCM, written into each phrase's WAV.
+        /// The sample rate of the submitted PCM, written into each phrase's WAV. Use the
+        /// same value as the `PhraseSegmenter`'s `sampleRate`: both describe the same audio.
         public var inputSampleRate = 16_000
         public var maxConsecutiveModelErrors = 3
         public var contextSize = ConversationContext.defaultMaxPhrases

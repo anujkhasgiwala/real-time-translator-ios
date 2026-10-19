@@ -1,5 +1,5 @@
 import Testing
-@testable import TranslatorCore
+import TranslatorCore
 
 @Suite struct PCMTests {
     @Test func silenceAndEmptyInputAreZero() {

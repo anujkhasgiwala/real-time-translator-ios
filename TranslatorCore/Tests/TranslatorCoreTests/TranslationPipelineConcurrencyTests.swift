@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import TranslatorCore
+import TranslatorCore
 
 @Suite struct TranslationPipelineConcurrencyTests {
     @Test func theNextPhraseIsTranslatedWhileSpeechIsBusy() async throws {
@@ -118,16 +118,29 @@ import Testing
     }
 
     @Test func cancellingTheEventConsumerStopsThePipeline() async throws {
-        let pipeline = makePipeline(model: FakeModel(answers: [""]))
+        let gate = Gate()
+        let model = FakeModel { _ in
+            await gate.wait()
+            return ""
+        }
+        let pipeline = makePipeline(model: model)
         let consumer = Task { for await _ in pipeline.events {} }
-        consumer.cancel()
-        await consumer.value
-        // The stop runs in a task of its own, so allow it a moment.
+        await pipeline.submit(samplePhrase)
         let deadline = ContinuousClock.now + .seconds(2)
-        while await pipeline.submit(samplePhrase) != nil, ContinuousClock.now < deadline {
+        while model.calls.isEmpty, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
+
+        consumer.cancel()
+        await consumer.value
+        // The stop runs in a task of its own. It cancels the model's stream, which is
+        // still held at the gate, so the GPU work stops too.
+        while model.terminations.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.terminations == ["cancelled"])
         #expect(await pipeline.submit(samplePhrase) == nil)
+        await gate.open()
     }
 
     @Test func releasingThePipelineEndsEvents() async throws {
