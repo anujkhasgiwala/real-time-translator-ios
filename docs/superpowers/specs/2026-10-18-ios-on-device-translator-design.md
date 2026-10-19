@@ -53,7 +53,7 @@ real-time-translator-ios/
     Sources/EngineEval/       engine-eval: the fixtures through the real pipeline and Gemma (macOS)
     Tests/
   Vendor/espeak-ng-data/      Kokoro's phonemizer data (fetched by script, git-ignored, bundled as a folder reference)
-  scripts/                    swift-test.sh, test-core.sh, test-engines.sh, eval-gemma.sh, fetch-espeak-data.sh
+  scripts/                    swift-test.sh, test-core.sh, test-engines.sh, eval-gemma.sh, fetch-kokoro.sh
   Fixtures/                   fixtures.json and 50 test phrases (WAV) for engine-eval and Diagnostics
   tools/mac-eval/             the Python harness behind the Phase 0 Mac checks
 ```
@@ -145,7 +145,7 @@ All downloads come from Hugging Face at a pinned commit, so the files can't chan
 | `gemma-4-E4B-it.litertlm` (optional) | `litert-community/gemma-4-E4B-it-litert-lm` | 3,659,530,240 |
 | Kokoro `model.onnx` (fp32), `voices.bin`, `tokens.txt` | `csukuangfj/kokoro-multi-lang-v1_0` (Apache-2.0) | 325,560,556 + 28,200,960 + 687 |
 
-- **Bundled data:** Kokoro's phonemizer data (`espeak-ng-data/`, 18 MB, 355 files) ships inside the app as a folder reference. It's fetched at build time by `scripts/fetch-espeak-data.sh` from the same pinned Kokoro repo.
+- **Bundled data:** Kokoro's phonemizer data (`espeak-ng-data/`, 18 MB, 355 files) ships inside the app as a folder reference. It's fetched by `scripts/fetch-kokoro.sh Vendor --espeak-only` from the same pinned Kokoro repo.
 - **Download:** the Setup screen downloads the files on first launch into `Application Support/Models`.
 - **Storage:** that folder is excluded from backup. The files survive reinstalls from Xcode and are removed when the app is deleted.
 - **Download safety:** a free-space check runs first, downloads resume after interruptions, and each file's size and SHA-256 are checked against values pinned in the app. sherpa-onnx aborts the whole process on a bad model file instead of throwing, so nothing is loaded until it has passed the check.

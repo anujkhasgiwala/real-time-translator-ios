@@ -7,7 +7,7 @@ These scripts produced the Phase 0 results in [`docs/phase0-mac-results.md`](../
 - **Engine venv:** Python 3.12 with `litert-lm-api==0.18.0` and `sherpa-onnx==1.13.8`. Used by `run_gemma.py` and `kokoro_synth.py`.
 - **svc venv:** the `real-time-translator-svc` checkout's own `.venv`, with `PYTHONPATH` set to that checkout. `svc_prompts.py` and `score.py` import the svc's prompt builder, parser and validator, so the prompts and scores follow the svc's rules exactly.
 - **Gemma:** `gemma-4-E2B-it.litertlm` (and optionally E4B) from `litert-community` on Hugging Face, at the revision and SHA-256 pinned in the design spec.
-- **Kokoro:** `./fetch-kokoro.sh <dir>` downloads and verifies the pinned files.
+- **Kokoro:** `../../scripts/fetch-kokoro.sh <dir>` downloads and verifies the pinned files.
 
 ## Run
 

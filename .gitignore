@@ -10,7 +10,7 @@ build/
 .swiftpm/
 Package.resolved
 
-# Vendored binaries (fetched by scripts/fetch-vendor.sh)
+# Kokoro's espeak-ng data, bundled into the app (scripts/fetch-kokoro.sh Vendor --espeak-only)
 Vendor/
 
 # Local signing config (team id)
