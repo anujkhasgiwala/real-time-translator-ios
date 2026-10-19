@@ -50,6 +50,8 @@ import Testing
         #expect(builder.truncate("éàü") == "éàü")
         #expect(builder.truncate("éàüö") == "éàü...")
         #expect(builder.truncate("नमस्ते") == "नमस...")  // 6 scalars, but only 3 characters
+        // Characters outside the BMP count as one scalar each, though they're two UTF-16 units.
+        #expect(builder.truncate(String(repeating: "\u{1F600}", count: 4)) == String(repeating: "\u{1F600}", count: 3) + "...")
     }
 
     @Test func preserveNumbersAddsTheNumbersDirective() {

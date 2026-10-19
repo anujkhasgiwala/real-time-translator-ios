@@ -12,7 +12,7 @@ public struct ParsedTranslation: Equatable, Sendable {
 public enum TranslationParseError: Error, Equatable {
     /// The answer was empty or only whitespace.
     case emptyOutput
-    /// No line has a "Label: value" shape with a non-empty value.
+    /// No line has a "Label: value" shape, or the last one that does has an empty value.
     case noLabeledLine
     /// There was a translation line but nothing before it to use as the transcript.
     case emptySource
@@ -57,7 +57,7 @@ public enum TranslationParser {
     /// punctuation in the label class tolerates qualified labels like "English (US):".
     static func labeledValue(_ line: String) -> String? {
         // A line without a colon can't match. Checking first also avoids the pattern's
-        // slow backtracking on long runs of spaces.
+        // slow backtracking on colon-free lines with long runs of spaces.
         guard line.contains(":" as Character),
               let match = line.wholeMatch(of: #/\s*([A-Za-z][A-Za-z\s.()]*?)\s*:\s*(.*)/#)
         else {

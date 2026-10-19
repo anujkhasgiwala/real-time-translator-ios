@@ -35,6 +35,8 @@ import TranslatorCore
         #expect(validator.isValid(source: String(repeating: "é", count: 10), target: "ñañ"))
         // "धन्यवाद" is 7 scalars but 4 characters: 2/7 = 0.29 is invalid, as in the svc.
         #expect(!validator.isValid(source: "धन्यवाद", target: "ok"))
+        // 8 scalars but 16 UTF-16 units: 8/2 = 4.0 is valid, as in the svc.
+        #expect(validator.isValid(source: "ab", target: String(repeating: "\u{1F600}", count: 8)))
     }
 
     @Test func customRefusalPatternsMatchCaseInsensitively() {
@@ -45,5 +47,10 @@ import TranslatorCore
     @Test func surroundingWhitespaceDoesNotCountTowardTheRatio() {
         // "Hi" vs 14 scalars = 7.0, invalid. Counting the spaces would give 0.64.
         #expect(!validator.isValid(source: "Hi" + String(repeating: " ", count: 20), target: "Hola amigo mío"))
+    }
+
+    @Test func refusalsAreMatchedByCodePointLikeTheService() {
+        // A combining accent after "puedo" doesn't hide the refusal.
+        #expect(!validator.isValid(source: "I can not do that", target: "No puedo\u{301} hacerlo"))
     }
 }
