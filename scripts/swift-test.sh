@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs one package's tests: scripts/swift-test.sh <package-dir> [swift test arguments]
+# Runs one package's tests: scripts/swift-test.sh <package> [swift test arguments]
+# <package> is a directory at the repo root, e.g. TranslatorCore.
 #
 # With only the Command Line Tools installed (no Xcode), SwiftPM's default build
 # system can't start and Swift Testing isn't on the default search paths, so we
@@ -9,7 +10,7 @@
 # is deprecated). Once Xcode is installed and selected with `xcode-select -s`,
 # the script uses plain `swift test`.
 set -euo pipefail
-package="${1:?usage: swift-test.sh <package-dir> [swift test arguments]}"
+package="${1:?usage: swift-test.sh <package> [swift test arguments], e.g. TranslatorCore}"
 shift
 cd "$(dirname "$0")/../$package"
 

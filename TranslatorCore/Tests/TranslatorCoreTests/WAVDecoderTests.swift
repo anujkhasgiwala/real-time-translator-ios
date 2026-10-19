@@ -10,6 +10,11 @@ import TranslatorCore
         #expect(decoded.sampleRate == 16_000)
     }
 
+    @Test func returnsTheFilesSampleRate() throws {
+        // Above 65,535, so reading only half of the 32-bit field would fail.
+        #expect(try WAVDecoder.decode(WAVEncoder.encode([1], sampleRate: 96_000)).sampleRate == 96_000)
+    }
+
     @Test func skipsUnknownChunksIncludingOddSizedOnes() throws {
         let wav = riff(pcmFormat() + chunk("FLLR", [7, 7, 7]) + chunk("data", [0x01, 0x00, 0xFE, 0xFF]))
         #expect(try WAVDecoder.decode(wav).samples == [1, -2])
@@ -25,7 +30,9 @@ import TranslatorCore
             .appendingPathComponent("Fixtures/wav/en-01.wav")
         let decoded = try WAVDecoder.decode(Data(contentsOf: url))
         #expect(decoded.sampleRate == 16_000)
-        #expect(decoded.samples.count > 8_000)  // "Nice to meet you." is longer than half a second
+        // Its "data" chunk holds 33,216 bytes. Treating the header as 44 bytes would
+        // read the filler as audio and give 18,634 samples.
+        #expect(decoded.samples.count == 16_608)
     }
 
     @Test func readsWhatIsThereWhenTheDataSizeIsTooLarge() throws {
@@ -34,16 +41,24 @@ import TranslatorCore
         #expect(try WAVDecoder.decode(riff(pcmFormat() + data)).samples == [1, -2])
     }
 
+    @Test func dropsATrailingOddByteAtTheEndOfTheFile() throws {
+        // Written by hand, since chunk() would add the pad byte.
+        let wav = riff(pcmFormat() + Array("data".utf8) + littleEndian(UInt32(3)) + [1, 0, 2])
+        #expect(try WAVDecoder.decode(wav).samples == [1])
+    }
+
     @Test func rejectsDataThatIsNotWAV() {
         #expect(throws: WAVDecodeError.notWAV) { try WAVDecoder.decode(Data("not a wav file".utf8)) }
         #expect(throws: WAVDecodeError.notWAV) { try WAVDecoder.decode(Data()) }
     }
 
-    @Test func rejectsFormatsOtherThan16BitMonoPCM() {
+    @Test func rejectsFormatsOtherThan16BitMonoPCMAtAUsableRate() {
         let cases: [([UInt8], String)] = [
             (pcmFormat(channels: 2), "2 channels"),
             (pcmFormat(bitsPerSample: 8), "8-bit samples"),
             (pcmFormat(tag: 3, bitsPerSample: 32), "format tag 3"),
+            (pcmFormat(sampleRate: 0), "sample rate 0"),
+            (pcmFormat(sampleRate: 384_001), "sample rate 384001"),
         ]
         for (format, reason) in cases {
             #expect(throws: WAVDecodeError.unsupportedFormat(reason)) {
@@ -56,6 +71,11 @@ import TranslatorCore
         #expect(throws: WAVDecodeError.missingChunk("data")) { try WAVDecoder.decode(riff(pcmFormat())) }
         #expect(throws: WAVDecodeError.missingChunk("fmt ")) { try WAVDecoder.decode(riff(chunk("data", [0, 0]))) }
     }
+
+    @Test func rejectsACutOffFmtChunk() {
+        let wav = riff(Array("fmt ".utf8) + littleEndian(UInt32(16)) + [1, 0, 1, 0])
+        #expect(throws: WAVDecodeError.missingChunk("fmt ")) { try WAVDecoder.decode(wav) }
+    }
 }
 
 /// One RIFF chunk: id, little-endian size, body, and a pad byte if the body is odd.
@@ -63,8 +83,9 @@ private func chunk(_ id: String, _ body: [UInt8]) -> [UInt8] {
     Array(id.utf8) + littleEndian(UInt32(body.count)) + body + (body.count % 2 == 1 ? [0] : [])
 }
 
-private func pcmFormat(tag: UInt16 = 1, channels: UInt16 = 1, bitsPerSample: UInt16 = 16) -> [UInt8] {
-    let sampleRate: UInt32 = 16_000
+private func pcmFormat(
+    tag: UInt16 = 1, channels: UInt16 = 1, sampleRate: UInt32 = 16_000, bitsPerSample: UInt16 = 16
+) -> [UInt8] {
     let blockAlign = channels * bitsPerSample / 8
     return chunk("fmt ", littleEndian(tag) + littleEndian(channels) + littleEndian(sampleRate)
         + littleEndian(sampleRate * UInt32(blockAlign)) + littleEndian(blockAlign) + littleEndian(bitsPerSample))
