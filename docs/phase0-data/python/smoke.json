@@ -1,0 +1,30 @@
+{
+ "backend": "cpu",
+ "order": "text-first",
+ "activation": "default",
+ "runs": [
+  {
+   "id": "en-01",
+   "language": "English",
+   "voice": "Samantha",
+   "target": "Spanish",
+   "text": "Nice to meet you.",
+   "raw": "English: Nice to meet you.\nSpanish: Un gusto conocerte.",
+   "first_token_s": 0.7456402499810793,
+   "total_s": 1.1648362500127405,
+   "error": null
+  },
+  {
+   "id": "es-02",
+   "language": "Spanish",
+   "voice": "Paulina",
+   "target": "English",
+   "text": "¿Dónde está la estación de tren?",
+   "raw": "Spanish: ¿Dónde está la estación de tren?\nEnglish: Where's the train station?",
+   "first_token_s": 0.7007062920019962,
+   "total_s": 1.2824899169499986,
+   "error": null
+  }
+ ],
+ "engine_init_s": 3.240233584016096
+}

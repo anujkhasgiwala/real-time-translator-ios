@@ -37,4 +37,6 @@ The outputs written here (`*.json`, `kokoro-out/` and `litert-cache-*/`) are git
 
 `run_gemma.py` also takes `--backend gpu`, `--order audio-first`, `--only en-01,it-07` and `--activation f16|f32`.
 
+`tally_numbers.py <fixtures.json> <engine-eval.json>...` counts how many translations kept their number, the way `engine-eval` scores them. It reproduces the number table from the raw outputs in [`docs/phase0-data/`](../../docs/phase0-data/README.md).
+
 For a round trip, pass `kokoro-out/` as the WAV directory to `run_gemma.py`. Gemma then transcribes Kokoro's audio, and `score.py` reports how close that transcript is to the fixture text.

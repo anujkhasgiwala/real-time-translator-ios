@@ -1,0 +1,118 @@
+{
+ "backend": "cpu",
+ "order": "text-first",
+ "activation": "default",
+ "runs": [
+  {
+   "id": "en-08",
+   "language": "English",
+   "voice": "Samantha",
+   "target": "Italian",
+   "text": "The train leaves at 7:45.",
+   "raw": "English: The train leaves at 7:45\nItalian: Il treno parte alle sette e quindici",
+   "first_token_s": 1.9512160000158474,
+   "total_s": 2.660401707980782,
+   "error": null
+  },
+  {
+   "id": "en-09",
+   "language": "English",
+   "voice": "Samantha",
+   "target": "Spanish",
+   "text": "It costs 25 dollars.",
+   "raw": "English: It costs $25.\nSpanish: Cuesta veinticinco dólares.",
+   "first_token_s": 0.7125107499887235,
+   "total_s": 1.26552662497852,
+   "error": null
+  },
+  {
+   "id": "es-08",
+   "language": "Spanish",
+   "voice": "Paulina",
+   "target": "English",
+   "text": "El tren sale a las 7:45.",
+   "raw": "Spanish: El tren sale a las siete y cuarenta y cinco\nEnglish: The train leaves at seven forty-five.",
+   "first_token_s": 0.7050316670211032,
+   "total_s": 1.4575294589740224,
+   "error": null
+  },
+  {
+   "id": "es-09",
+   "language": "Spanish",
+   "voice": "Paulina",
+   "target": "English",
+   "text": "Esto cuesta 25 dólares.",
+   "raw": "Spanish: Esto cuesta $25.\nEnglish: This costs twenty-five dollars.",
+   "first_token_s": 0.711907125019934,
+   "total_s": 1.2479914580471814,
+   "error": null
+  },
+  {
+   "id": "hi-08",
+   "language": "Hindi",
+   "voice": "Lekha",
+   "target": "English",
+   "text": "ट्रेन 7:45 बजे निकलती है।",
+   "raw": "Hindi: ट्रेन सात बजकर पैंतालीस मिनट पर निकलती है।\nEnglish: The train leaves at seven thirty.",
+   "first_token_s": 0.9864024170092307,
+   "total_s": 1.7444297500187531,
+   "error": null
+  },
+  {
+   "id": "hi-09",
+   "language": "Hindi",
+   "voice": "Lekha",
+   "target": "English",
+   "text": "इसकी कीमत 25 डॉलर है।",
+   "raw": "Hindi: इसकी कीमत 25 डॉलर है।\nEnglish: It's twenty-five dollars.",
+   "first_token_s": 0.7182592910248786,
+   "total_s": 1.3483524579787627,
+   "error": null
+  },
+  {
+   "id": "fr-08",
+   "language": "French",
+   "voice": "Thomas",
+   "target": "English",
+   "text": "Le train part à 7 h 45.",
+   "raw": "French: Le train part à sept heures quarante-cinq\nEnglish: The train leaves at 7:45",
+   "first_token_s": 0.7279106670175679,
+   "total_s": 1.5012572499690577,
+   "error": null
+  },
+  {
+   "id": "fr-09",
+   "language": "French",
+   "voice": "Thomas",
+   "target": "English",
+   "text": "Ça coûte 25 dollars.",
+   "raw": "French: ça coûte vingt-cinq dollars.\nEnglish: That costs twenty-five dollars.",
+   "first_token_s": 0.7270400000270456,
+   "total_s": 1.3262957080150954,
+   "error": null
+  },
+  {
+   "id": "it-08",
+   "language": "Italian",
+   "voice": "Alice",
+   "target": "English",
+   "text": "Il treno parte alle 7:45.",
+   "raw": "Italian: Il treno parte alle 7:45.\nEnglish: The train leaves at 7:45.",
+   "first_token_s": 0.7304019169532694,
+   "total_s": 1.4912119589862414,
+   "error": null
+  },
+  {
+   "id": "it-09",
+   "language": "Italian",
+   "voice": "Alice",
+   "target": "English",
+   "text": "Questo costa 25 dollari.",
+   "raw": "Italian: questo costa twenty-five dollari\nEnglish: this is twenty-five dollars",
+   "first_token_s": 0.7170731659862213,
+   "total_s": 1.217388040968217,
+   "error": null
+  }
+ ],
+ "engine_init_s": 0.4922697909642011
+}

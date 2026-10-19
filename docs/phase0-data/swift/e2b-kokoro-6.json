@@ -1,0 +1,119 @@
+{
+  "activation" : "automatic",
+  "backend" : "cpu",
+  "loadSeconds" : 0.7211063750000001,
+  "model" : "gemma-4-E2B-it.litertlm",
+  "order" : "text-first",
+  "prompt" : "numbers",
+  "results" : [
+    {
+      "audioSeconds" : 1.6,
+      "firstAudioSeconds" : 2.871942333,
+      "firstTokenSeconds" : 1.745772375,
+      "heard" : "Nice to meet you",
+      "id" : "en-01",
+      "language" : "English",
+      "modelSeconds" : 2.137066584,
+      "run" : 1,
+      "said" : "Nice to meet you.",
+      "similarity" : 1,
+      "status" : "ok",
+      "synthesisSeconds" : [
+        0.734045708
+      ],
+      "target" : "Spanish",
+      "translation" : "Gusto en conocerte"
+    },
+    {
+      "audioSeconds" : 2.2428333333333335,
+      "firstAudioSeconds" : 2.534607083,
+      "firstTokenSeconds" : 0.8970868750000001,
+      "heard" : "Can you help me find my hotel?",
+      "id" : "en-05",
+      "language" : "English",
+      "modelSeconds" : 1.535564458,
+      "run" : 1,
+      "said" : "Can you help me find my hotel?",
+      "similarity" : 1,
+      "status" : "ok",
+      "synthesisSeconds" : [
+        0.998504625
+      ],
+      "target" : "Spanish",
+      "translation" : "¿Me puedes ayudar a encontrar mi hotel?"
+    },
+    {
+      "audioSeconds" : 1.4539166666666667,
+      "firstAudioSeconds" : 2.146835541,
+      "firstTokenSeconds" : 0.831057,
+      "heard" : "¿Dónde está la estación de tren?",
+      "id" : "es-02",
+      "language" : "Spanish",
+      "modelSeconds" : 1.3769972080000001,
+      "run" : 1,
+      "said" : "¿Dónde está la estación de tren?",
+      "similarity" : 1,
+      "status" : "ok",
+      "synthesisSeconds" : [
+        0.7693913750000001
+      ],
+      "target" : "English",
+      "translation" : "Where is the train station?"
+    },
+    {
+      "audioSeconds" : 1.5495,
+      "firstAudioSeconds" : 2.582953792,
+      "firstTokenSeconds" : 0.8608106670000001,
+      "heard" : "क्या आप मेरा होटल ढूंढने में मेरी मदद कर सकते हैं?",
+      "id" : "hi-05",
+      "language" : "Hindi",
+      "modelSeconds" : 1.704989292,
+      "run" : 1,
+      "said" : "क्या आप मेरा होटल ढूँढने में मेरी मदद कर सकते हैं?",
+      "similarity" : 0.9696969696969697,
+      "status" : "ok",
+      "synthesisSeconds" : [
+        0.876588541
+      ],
+      "target" : "English",
+      "translation" : "Can you help me find a hotel?"
+    },
+    {
+      "audioSeconds" : 1.432625,
+      "firstAudioSeconds" : 2.332336209,
+      "firstTokenSeconds" : 0.846827875,
+      "heard" : "Je voudrais un café, s'il vous plaît.",
+      "id" : "fr-04",
+      "language" : "French",
+      "modelSeconds" : 1.590536833,
+      "run" : 1,
+      "said" : "Je voudrais un café, s'il vous plaît.",
+      "similarity" : 1,
+      "status" : "ok",
+      "synthesisSeconds" : [
+        0.7413489160000001
+      ],
+      "target" : "English",
+      "translation" : "I'd like a coffee, please."
+    },
+    {
+      "audioSeconds" : 1.3385833333333332,
+      "firstAudioSeconds" : 1.8966876250000002,
+      "firstTokenSeconds" : 0.641452416,
+      "heard" : "Grazie mille per il suo aiuto",
+      "id" : "it-10",
+      "language" : "Italian",
+      "modelSeconds" : 1.135197166,
+      "run" : 1,
+      "said" : "Grazie mille per il suo aiuto.",
+      "similarity" : 1,
+      "status" : "ok",
+      "synthesisSeconds" : [
+        0.761025583
+      ],
+      "target" : "English",
+      "translation" : "Thanks a bunch for your help"
+    }
+  ],
+  "voice" : "kokoro"
+}

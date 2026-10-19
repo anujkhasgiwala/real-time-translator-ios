@@ -79,7 +79,7 @@ These runs send the same fixtures through the Swift `TranslationPipeline` and th
   - With the directive this happens 3 times in 10; without it, 5 times in 10.
   - Without the directive, E2B also turned Hindi "7:45" into "seven thirty" 3 times in 10.
 - **E4B's only miss**, without the directive, was a garbled "sette e quarantaquindici".
-- **Number words count as right.** Each number phrase lists the renderings accepted in `Fixtures/fixtures.json`, e.g. "twenty-five" or "quarter to eight".
+- **Number words count as right.** Each number phrase lists the renderings accepted in `Fixtures/fixtures.json`, e.g. "twenty-five" or "quarter to eight". `tools/mac-eval/tally_numbers.py` re-tallies the table from the raw outputs.
 - **Latencies are approximate**, because some runs shared the CPU with builds.
 
 **Takeaway:**
@@ -92,4 +92,4 @@ These runs send the same fixtures through the Swift `TranslationPipeline` and th
 
 The adapter's `ConversationLease` handles both. With it, a cancel stops generation in about 30 ms, and 20 phrases in a row run with no stall.
 
-The fixtures are in `Fixtures/` and the Python scripts, with instructions for re-running them, are in `tools/mac-eval/`.
+The fixtures are in `Fixtures/` and the Python scripts, with instructions for re-running them, are in `tools/mac-eval/`. The raw outputs behind every number here are in [`docs/phase0-data/`](phase0-data/README.md).
