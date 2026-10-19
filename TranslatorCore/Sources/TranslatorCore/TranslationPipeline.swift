@@ -1,0 +1,240 @@
+import Foundation
+
+/// What the pipeline reports, in order, to the UI and audio layers.
+public enum PipelineEvent: Equatable, Sendable {
+    /// Stage 1 started a phrase (UI status: "Translating").
+    case translating(phraseID: Int)
+    /// The model produced nothing (silence or noise). Nothing is shown or remembered.
+    case noSpeech(phraseID: Int)
+    /// The model answered, but not in the two-line format ("Couldn't make that out").
+    case unintelligible(phraseID: Int, rawOutput: String)
+    /// A transcript row is ready to show.
+    case transcript(TranscriptEntry)
+    /// One synthesized sentence, ready to play. Sentences arrive in order.
+    case speech(SpeechChunk)
+    /// Synthesis failed for one sentence, so it is skipped.
+    case speechSkipped(phraseID: Int, sentenceIndex: Int)
+    /// Every sentence of the phrase has been synthesized or skipped.
+    case speechDone(phraseID: Int)
+    /// The model threw for this phrase.
+    case modelError(phraseID: Int, message: String)
+    /// Too many model errors in a row. The pipeline has stopped.
+    case fatal(message: String)
+}
+
+public struct TranscriptEntry: Equatable, Sendable {
+    public let phraseID: Int
+    public let source: String
+    public let target: String
+    /// False when the translation failed validation: it's shown and spoken, but not remembered.
+    public let isValid: Bool
+    /// From submit to the model's first text.
+    public let firstTokenSeconds: Double?
+    /// From submit to the model finishing.
+    public let modelSeconds: Double
+}
+
+public struct SpeechChunk: Equatable, Sendable {
+    public let phraseID: Int
+    public let sentenceIndex: Int
+    public let text: String
+    public let audio: SynthesizedAudio
+    public let synthesisSeconds: Double
+}
+
+/// The svc's per-phrase flow, run on the phone.
+///
+/// Stage 1 (model) takes one phrase at a time: prompts with context, model,
+/// parse, validate, remember. Stage 2 (speech) synthesizes each translation
+/// sentence by sentence, in order. Stage 1 can start the next phrase while
+/// stage 2 is still working on the previous one.
+public actor TranslationPipeline {
+    public struct Configuration: Sendable {
+        public var direction: Direction
+        public var inputSampleRate = 16_000
+        public var maxConsecutiveModelErrors = 3
+        public var contextSize = ConversationContext.defaultMaxPhrases
+        /// The svc's prompt plus the NUMBERS directive, which Gemma 4 E2B needs to keep
+        /// times right (docs/phase0-mac-results.md).
+        public var prompts = PromptBuilder(preserveNumbers: true)
+        public var validator = TranslationValidator()
+
+        public init(direction: Direction) {
+            self.direction = direction
+        }
+    }
+
+    /// Single-consumer stream of everything the pipeline does. Ends on `stop()`.
+    public nonisolated let events: AsyncStream<PipelineEvent>
+
+    private let eventSink: AsyncStream<PipelineEvent>.Continuation
+    private let model: any TranslationModel
+    private let voice: any SpeechSynthesizer
+    private let configuration: Configuration
+    private var context: ConversationContext
+    private var phraseSink: AsyncStream<PendingPhrase>.Continuation?
+    private var speechSink: AsyncStream<PendingSpeech>.Continuation?
+    private var stageTasks: [Task<Void, Never>] = []
+    private var nextPhraseID = 1
+    private var consecutiveModelErrors = 0
+    private var isStopped = false
+
+    public init(model: any TranslationModel, voice: any SpeechSynthesizer, configuration: Configuration) {
+        precondition(
+            configuration.direction.source != configuration.direction.target,
+            "source and target languages must differ"
+        )
+        self.model = model
+        self.voice = voice
+        self.configuration = configuration
+        self.context = ConversationContext(maxPhrases: configuration.contextSize)
+        (events, eventSink) = AsyncStream.makeStream(of: PipelineEvent.self)
+    }
+
+    /// Queues a finished phrase (16 kHz mono PCM). Returns its id, or nil once stopped.
+    @discardableResult
+    public func submit(_ samples: [Int16]) -> Int? {
+        guard !isStopped else { return nil }
+        startStagesIfNeeded()
+        let id = nextPhraseID
+        nextPhraseID += 1
+        phraseSink?.yield(PendingPhrase(id: id, samples: samples, submittedAt: .now))
+        return id
+    }
+
+    /// Cancels in-flight work and ends `events`. Safe to call more than once.
+    public func stop() {
+        guard !isStopped else { return }
+        isStopped = true
+        phraseSink?.finish()
+        speechSink?.finish()
+        stageTasks.forEach { $0.cancel() }
+        eventSink.finish()
+    }
+
+    /// What's remembered for this session's direction (for tests and Diagnostics).
+    public var rememberedPhrases: [Phrase] {
+        context.phrases(for: configuration.direction)
+    }
+
+    private func startStagesIfNeeded() {
+        guard stageTasks.isEmpty else { return }
+        let (phrases, phraseSink) = AsyncStream.makeStream(of: PendingPhrase.self)
+        let (speech, speechSink) = AsyncStream.makeStream(of: PendingSpeech.self)
+        self.phraseSink = phraseSink
+        self.speechSink = speechSink
+        stageTasks = [
+            Task { [weak self] in
+                for await phrase in phrases { await self?.translate(phrase) }
+            },
+            Task { [weak self] in
+                for await item in speech { await self?.speak(item) }
+            },
+        ]
+    }
+
+    private func translate(_ phrase: PendingPhrase) async {
+        guard !isStopped else { return }
+        emit(.translating(phraseID: phrase.id))
+
+        let direction = configuration.direction
+        let prompts = configuration.prompts.build(context: context.phrases(for: direction), direction: direction)
+        let wav = WAVEncoder.encode(phrase.samples, sampleRate: configuration.inputSampleRate)
+
+        var raw = ""
+        var firstTokenSeconds: Double?
+        do {
+            for try await delta in model.translate(audioWAV: wav, systemPrompt: prompts.system, userPrompt: prompts.user) {
+                if firstTokenSeconds == nil {
+                    firstTokenSeconds = phrase.submittedAt.duration(to: .now).seconds
+                }
+                raw += delta
+            }
+        } catch {
+            guard !isStopped, !Task.isCancelled, !(error is CancellationError) else { return }
+            recordModelError(error, phraseID: phrase.id)
+            return
+        }
+        guard !isStopped, !Task.isCancelled else { return }
+        consecutiveModelErrors = 0
+        let modelSeconds = phrase.submittedAt.duration(to: .now).seconds
+
+        // No content (noise, silence) is a valid no-speech outcome, not an error.
+        guard !raw.trimmed.isEmpty else {
+            emit(.noSpeech(phraseID: phrase.id))
+            return
+        }
+        guard let parsed = try? TranslationParser.parse(raw) else {
+            emit(.unintelligible(phraseID: phrase.id, rawOutput: raw))
+            return
+        }
+
+        let isValid = configuration.validator.isValid(source: parsed.source, target: parsed.target)
+        emit(.transcript(TranscriptEntry(
+            phraseID: phrase.id,
+            source: parsed.source,
+            target: parsed.target,
+            isValid: isValid,
+            firstTokenSeconds: firstTokenSeconds,
+            modelSeconds: modelSeconds
+        )))
+        // Remember before speaking, so the next phrase already has this one as context.
+        if isValid {
+            context.append(Phrase(sourceText: parsed.source, targetText: parsed.target), for: direction)
+        }
+        speechSink?.yield(PendingSpeech(phraseID: phrase.id, text: parsed.target))
+    }
+
+    private func recordModelError(_ error: any Error, phraseID: Int) {
+        consecutiveModelErrors += 1
+        emit(.modelError(phraseID: phraseID, message: String(describing: error)))
+        if consecutiveModelErrors >= configuration.maxConsecutiveModelErrors {
+            emit(.fatal(message: "Translation failed \(consecutiveModelErrors) times in a row."))
+            stop()
+        }
+    }
+
+    private func speak(_ item: PendingSpeech) async {
+        for (index, sentence) in SentenceSplitter.split(item.text).enumerated() {
+            guard !isStopped, !Task.isCancelled else { return }
+            let start = ContinuousClock.now
+            do {
+                let audio = try await voice.synthesize(sentence, language: configuration.direction.target)
+                guard !isStopped, !Task.isCancelled else { return }
+                emit(.speech(SpeechChunk(
+                    phraseID: item.phraseID,
+                    sentenceIndex: index,
+                    text: sentence,
+                    audio: audio,
+                    synthesisSeconds: start.duration(to: .now).seconds
+                )))
+            } catch {
+                guard !isStopped, !Task.isCancelled else { return }
+                emit(.speechSkipped(phraseID: item.phraseID, sentenceIndex: index))
+            }
+        }
+        guard !isStopped else { return }
+        emit(.speechDone(phraseID: item.phraseID))
+    }
+
+    private func emit(_ event: PipelineEvent) {
+        eventSink.yield(event)
+    }
+}
+
+private struct PendingPhrase: Sendable {
+    let id: Int
+    let samples: [Int16]
+    let submittedAt: ContinuousClock.Instant
+}
+
+private struct PendingSpeech: Sendable {
+    let phraseID: Int
+    let text: String
+}
+
+extension Duration {
+    var seconds: Double {
+        Double(components.seconds) + Double(components.attoseconds) * 1e-18
+    }
+}
