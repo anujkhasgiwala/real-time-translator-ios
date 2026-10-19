@@ -1,25 +1,3 @@
 #!/usr/bin/env bash
 # Runs the TranslatorCore package tests. Extra arguments go to `swift test`.
-#
-# With only the Command Line Tools installed (no Xcode), SwiftPM's default build
-# system can't start and Swift Testing isn't on the default search paths, so we
-# use the native build system and point it at the CLT's Testing framework.
-#
-# That branch is a stopgap for machines without Xcode (`--build-system native`
-# is deprecated). Once Xcode is installed and selected with `xcode-select -s`,
-# the script uses plain `swift test`.
-set -euo pipefail
-cd "$(dirname "$0")/../TranslatorCore"
-
-developer_dir="$(xcode-select -p)"
-if [[ "$developer_dir" == *CommandLineTools* ]]; then
-  frameworks="$developer_dir/Library/Developer/Frameworks"
-  libs="$developer_dir/Library/Developer/usr/lib"
-  exec swift test --build-system native \
-    -Xswiftc -F -Xswiftc "$frameworks" \
-    -Xlinker -F -Xlinker "$frameworks" \
-    -Xlinker -rpath -Xlinker "$frameworks" \
-    -Xlinker -rpath -Xlinker "$libs" \
-    "$@"
-fi
-exec swift test "$@"
+exec "$(dirname "$0")/swift-test.sh" TranslatorCore "$@"
