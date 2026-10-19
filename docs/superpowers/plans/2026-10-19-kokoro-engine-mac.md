@@ -454,11 +454,9 @@ struct TranslateAndSpeakTests {
             .deletingLastPathComponent()  // repo root
             .appendingPathComponent("Fixtures/wav/en-05.wav")
         let audio = try WAVDecoder.decode(Data(contentsOf: fixture))
-        let pipeline = TranslationPipeline(
-            model: model,
-            voice: voice,
-            configuration: .init(direction: Direction(source: .english, target: .spanish))
-        )
+        var configuration = TranslationPipeline.Configuration(direction: Direction(source: .english, target: .spanish))
+        configuration.inputSampleRate = audio.sampleRate
+        let pipeline = TranslationPipeline(model: model, voice: voice, configuration: configuration)
 
         await pipeline.submit(audio.samples)
         var transcript: TranscriptEntry?
