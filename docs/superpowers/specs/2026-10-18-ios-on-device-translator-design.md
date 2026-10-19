@@ -38,20 +38,25 @@ real-time-translator-ios/
     Screens/                  SetupView, StartView, TranslatorView, SettingsView, DiagnosticsView
     Visualizer/               SoundscapeView (SwiftUI Canvas), Palettes
     Audio/                    AudioEngine (capture and playback on one AVAudioEngine), AudioSessionController
-    Engines/                  LiteRTGemmaModel (TranslationModel), SherpaKokoroVoice (SpeechSynthesizer)
+    Engines/                  SherpaKokoroVoice (SpeechSynthesizer; app-only, as sherpa-onnx's package has no macOS slice)
     Models/                   ModelStore (download, verify, locate)
     Session/                  TranslatorSession (@Observable glue: audio ↔ core ↔ UI)
-  TranslatorCore/             Swift package with no UIKit or AVFoundation; `swift test` on the Mac
+  TranslatorCore/             Swift package with no UIKit or AVFoundation; tested on the Mac
     Sources/TranslatorCore/   Language, PromptBuilder, TranslationParser, TranslationValidator,
                               ConversationContext, PhraseSegmenter, SentenceSplitter, WAVEncoder,
-                              TranslationPipeline, Protocols
+                              WAVDecoder, TranslationPipeline, Protocols
+    Tests/
+  TranslatorEngines/          Swift package for iOS and macOS, so the Gemma adapter is tested on the Mac
+    Sources/GemmaEngine/      LiteRTGemmaModel (TranslationModel), ConversationLease
+    Sources/EngineEval/       engine-eval: the fixtures through the real pipeline and Gemma (macOS)
     Tests/
   Vendor/espeak-ng-data/      Kokoro's phonemizer data (fetched by script, git-ignored, bundled as a folder reference)
-  scripts/                    fetch-espeak-data.sh, make-fixtures.sh
-  Fixtures/                   test phrases (WAV) for Diagnostics
+  scripts/                    swift-test.sh, test-core.sh, test-engines.sh, eval-gemma.sh, fetch-espeak-data.sh
+  Fixtures/                   fixtures.json and 50 test phrases (WAV) for engine-eval and Diagnostics
+  tools/mac-eval/             the Python harness behind the Phase 0 Mac checks
 ```
 
-sherpa-onnx and LiteRT-LM come in as Swift packages pinned to exact versions, so there are no vendored binaries.
+sherpa-onnx and LiteRT-LM come in as Swift packages pinned to exact versions, so there are no vendored binaries. LiteRT-LM is a dependency of TranslatorEngines, and sherpa-onnx of the app target.
 
 The two engine boundaries are in `Protocols.swift`:
 
@@ -82,7 +87,11 @@ Everything the svc did lives in TranslatorCore and is tested with fakes: prompti
    The threshold can be adjusted in Diagnostics, because voice processing changes the iPhone's mic levels.
 3. **Half-duplex.** While a translation is playing, and for 250 ms after, mic chunks are discarded so the phone never translates its own voice. If a phrase is in progress when playback starts, it ends there and is sent.
 4. **Stage 1: Gemma** (one phrase at a time, GPU).
-   - **Prompt and run.** Build the prompts from `ConversationContext`, using exactly the svc's text, and encode the phrase as a 16 kHz WAV. Stream from the model with thinking off, a maximum of 256 tokens and temperature 1.0, and accumulate the text. Also apply min-p 0.05 and repeat penalty 1.10 where the runtime supports them.
+   - **Prompt and run.** Build the prompts from `ConversationContext` and encode the phrase as a 16 kHz WAV.
+     - **Prompt text:** the svc's, plus one directive the app adds (`preserveNumbers`, on by default): "4. NUMBERS: Keep every number, time, price, and date exactly as spoken. Never change a number while translating." On the Mac, it raised E2B's number accuracy from 91 to 97 of 100 runs.
+     - **Sampling:** thinking off, at most 256 tokens, temperature 1.0, top-k 64 and top-p 0.95. Each phrase gets a fresh seed, because LiteRT-LM's default seed is a fixed 0.
+     - **Not used:** LiteRT-LM 0.18.0 has no min-p, and the repeat penalty stays off because two-line answers didn't repeat in Phase 0.
+     - Stream the answer and accumulate the text.
    - **Empty output** means no speech: nothing is shown and nothing is remembered.
    - **Parse** with the svc's rule: the last labeled line is the translation and the text before it is the transcript. If parsing fails, the transcript row reads "Couldn't make that out".
    - **Show** the row (transcript plus translation) immediately.
@@ -177,7 +186,11 @@ All downloads come from Hugging Face at a pinned commit, so the files can't chan
 
 ## 9. Testing
 
-**On the Mac:** `swift test` in TranslatorCore. It runs with just the Command Line Tools and uses Swift Testing.
+**On the Mac:**
+- **Tests:** `scripts/test-core.sh` and `scripts/test-engines.sh` run with just the Command Line Tools and use Swift Testing.
+  - The engines tests that load Gemma run when `GEMMA_MODEL` points at a `.litertlm` file.
+  - They cover translation, cancellation and reuse after a cancel.
+- **Eval:** `scripts/eval-gemma.sh` runs the 50 fixtures through the real `TranslationPipeline` and Gemma. It reports format, transcript similarity, number accuracy and latency per language.
 
 Ported from the svc tests:
 - prompt contents;
@@ -230,7 +243,7 @@ New:
    - **Go** if the format holds and memory fits.
    - **Rethink** before building more if the time to translated text is far off (over about 6 s).
    - **Fallback:** if LiteRT-LM can't take audio input on the phone, redo Phase 0 with llama.cpp (mtmd) behind the same `TranslationModel`.
-1. **TranslatorCore and its tests**, on the Mac, in parallel with Phase 0.
+1. **TranslatorCore and its tests**, on the Mac, in parallel with Phase 0. Then **TranslatorEngines**: the Gemma adapter and engine-eval, so model quality is settled on the Mac before the phone.
 2. **Engine adapters**, hardened from the Phase 0 code.
 3. **Audio:** capture, phrase detection, half-duplex, playback and interruptions.
 4. **UI:** Setup, Start, Translator and Settings.
@@ -247,8 +260,10 @@ New:
 
 ## 13. Risks Phase 0 must retire
 
-- **LiteRT-LM Swift is an early preview.** Check its audio-input API, streaming, sampler controls (min-p and repeat penalty may be missing) and whether thinking is on by default.
-- **Audio format:** LiteRT-LM may expect encoded WAV bytes or raw PCM.
+- **LiteRT-LM Swift is an early preview.** Checked on the Mac with 0.18.0:
+  - **What works:** audio input as encoded WAV bytes (`.audioData`), streaming, and thinking off unless enabled. There is no min-p.
+  - **Two traps, now handled:** a conversation freed on LiteRT-LM's callback thread stalls the engine for 10 minutes, and cancelling the reading task doesn't stop generation. `ConversationLease` deals with both, and real-model tests cover them.
+  - **Still for the phone:** the GPU backend, memory, and float16 digit corruption on Metal (worked around with float32 activations if it shows up).
 - **Memory on a free Apple ID:** the increased-memory entitlement on a Personal Team build, and mapping a 2.6 GB file into memory without Extended Virtual Addressing.
 - **Kokoro pronunciation:** sherpa-onnx 1.13.8 phonemizes Spanish, French, Hindi and Italian with espeak-ng, but maps the phonemes to Kokoro tokens more simply than Kokoro's reference pipeline. Check by ear that every voice sounds right. A Mac check with the same engine through Python comes first.
 - **Playback volume:** voice-processing audio lowers playback volume, which may need ducking settings or a different audio mode.
