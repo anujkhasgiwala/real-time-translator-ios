@@ -1,5 +1,5 @@
 import Testing
-@testable import TranslatorCore
+import TranslatorCore
 
 @Suite struct TranslationParserTests {
     @Test func parsesTheTwoLineFormat() throws {
@@ -7,12 +7,16 @@ import Testing
         #expect(parsed == ParsedTranslation(source: "Nice to meet you", target: "Mucho gusto"))
     }
 
-    @Test func roundTripsWithThePromptFormat() throws {
-        let system = PromptBuilder().build(context: [], direction: Direction(source: .english, target: .spanish)).system
-        #expect(system.contains("English: <") && system.contains("Spanish: <"))
-        let parsed = try TranslationParser.parse("English: Nice to meet you\nSpanish: Mucho gusto")
-        #expect(parsed.source == "Nice to meet you")
-        #expect(parsed.target == "Mucho gusto")
+    @Test func parsesTheFormatThePromptAsksForInEveryDirection() throws {
+        for source in Language.allCases {
+            for target in Language.allCases where target != source {
+                let system = PromptBuilder().build(context: [], direction: Direction(source: source, target: target)).system
+                #expect(system.contains("\(source.rawValue): <verbatim transcript of the audio>"))
+                #expect(system.contains("\(target.rawValue): <natural, idiomatic translation>"))
+                let parsed = try TranslationParser.parse("\(source.rawValue): one two\n\(target.rawValue): uno dos")
+                #expect(parsed == ParsedTranslation(source: "one two", target: "uno dos"))
+            }
+        }
     }
 
     @Test func acceptsABareSourceLine() throws {
@@ -55,5 +59,15 @@ import Testing
 
     @Test func aTranslationWithoutTranscriptIsAnError() {
         #expect(throws: TranslationParseError.emptySource) { try TranslationParser.parse("Spanish: Hola") }
+    }
+
+    @Test func acceptsWindowsLineEndings() throws {
+        let parsed = try TranslationParser.parse("English: Hi\r\nSpanish: Hola\r\n")
+        #expect(parsed == ParsedTranslation(source: "Hi", target: "Hola"))
+    }
+
+    @Test func keepsColonsInsideTheText() throws {
+        let parsed = try TranslationParser.parse("English: See you at 10:30\nSpanish: Nos vemos a las 10:30")
+        #expect(parsed == ParsedTranslation(source: "See you at 10:30", target: "Nos vemos a las 10:30"))
     }
 }

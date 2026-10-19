@@ -46,5 +46,6 @@ import Testing
         let builder = PromptBuilder(truncateChars: 3)
         #expect(builder.truncate("éàü") == "éàü")
         #expect(builder.truncate("éàüö") == "éàü...")
+        #expect(builder.truncate("नमस्ते") == "नमस...")  // 6 scalars, but only 3 characters
     }
 }

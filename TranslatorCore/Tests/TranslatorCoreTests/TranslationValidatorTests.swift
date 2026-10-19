@@ -1,5 +1,5 @@
 import Testing
-@testable import TranslatorCore
+import TranslatorCore
 
 @Suite struct TranslationValidatorTests {
     let validator = TranslationValidator()
@@ -33,5 +33,17 @@ import Testing
     @Test func measuresLengthInUnicodeScalars() {
         // 3 scalars vs 10 scalars = 0.3, at the inclusive bound.
         #expect(validator.isValid(source: String(repeating: "é", count: 10), target: "ñañ"))
+        // "धन्यवाद" is 7 scalars but 4 characters: 2/7 = 0.29 is invalid, as in the svc.
+        #expect(!validator.isValid(source: "धन्यवाद", target: "ok"))
+    }
+
+    @Test func customRefusalPatternsMatchCaseInsensitively() {
+        let validator = TranslationValidator(refusalPatterns: ["NO PUEDO"])
+        #expect(!validator.isValid(source: "I can not do it", target: "No puedo hacerlo"))
+    }
+
+    @Test func surroundingWhitespaceDoesNotCountTowardTheRatio() {
+        // "Hi" vs 14 scalars = 7.0, invalid. Counting the spaces would give 0.64.
+        #expect(!validator.isValid(source: "Hi" + String(repeating: " ", count: 20), target: "Hola amigo mío"))
     }
 }
