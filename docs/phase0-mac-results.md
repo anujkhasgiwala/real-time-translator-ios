@@ -34,12 +34,12 @@ This adds one directive to the svc system prompt:
 
 > 4. NUMBERS: Keep every number, time, price, and date exactly as spoken. Never change a number while translating.
 
-With it, E2B translated **all 10 number phrases correctly**, with no regressions: still 50/50 parsed and valid, at similar latency. The app enables it by default. The svc-exact prompt stays available (and golden-tested) with the option off.
+With it, E2B translated **all 10 number phrases correctly** in this fixed-seed run, with no regressions: still 50/50 parsed and valid, at similar latency. Repeated runs with fresh seeds (below) show it helps but doesn't fully fix E2B. The app enables it by default. The svc-exact prompt stays available (and golden-tested) with the option off.
 
 ## Gemma 4 E4B (optional model)
 
 - **Format:** 50/50 parsed and valid.
-- **Numbers:** all 10 number translations correct even without the directive.
+- **Numbers:** all 10 number translations correct even without the directive, in this fixed-seed run.
 - **Cost:** about 2× slower on the Mac CPU (first token 1.6 s, total 2.4 s). On the phone it needs about 3.4 GB of memory, which means the increased-memory entitlement.
 
 ## Kokoro (sherpa-onnx 1.13.8, the app's settings)
@@ -56,4 +56,40 @@ With it, E2B translated **all 10 number phrases correctly**, with no regressions
 - GPU latency on the A18 Pro, the first-load cache build, and whether FP16 Metal activations corrupt digits (a known LiteRT-LM issue).
 - Kokoro speed on the phone, and a listening check by ear.
 
-The fixtures are in `Fixtures/` and the scripts, with instructions for re-running them, are in `tools/mac-eval/`.
+## Through the app's own code (2026-10-19)
+
+These runs send the same fixtures through the Swift `TranslationPipeline` and the LiteRT-LM adapter, the code the phone runs. The tool is `engine-eval`, from `docs/superpowers/plans/2026-10-19-gemma-engine-mac.md`; these numbers come from its verified prototype, which is the same code. As in the app, every phrase gets a fresh sampler seed.
+
+- **E2B on all 50 fixtures** (CPU, numbers directive):
+  - 50/50 parsed and valid.
+  - Transcript similarity 0.94.
+  - Median first token 0.73 s, median total 1.25 s.
+
+  These match the Python results.
+- **Numbers, over 10 runs of the 10 number phrases (100 answers per row):**
+
+| Model | Prompt | Valid | Number right | Per phrase |
+|---|---|---|---|---|
+| E2B | svc | 100/100 | 92/100 | ~1.2 s |
+| E2B | + numbers directive | 100/100 | 97/100 | ~1.3 s |
+| E4B | svc | 100/100 | 99/100 | ~2.4 s |
+| E4B | + numbers directive | 100/100 | 100/100 | ~2.4–3 s |
+
+- **E2B's remaining misses are all one case:** English→Italian "7:45" becomes "sette e quindici" (7:15).
+  - With the directive this happens 3 times in 10; without it, 5 times in 10.
+  - Without the directive, E2B also turned Hindi "7:45" into "seven thirty" 3 times in 10.
+- **E4B's only miss**, without the directive, was a garbled "sette e quarantaquindici".
+- **Number words count as right.** Each number phrase lists the renderings accepted in `Fixtures/fixtures.json`, e.g. "twenty-five" or "quarter to eight".
+- **Latencies are approximate**, because some runs shared the CPU with builds.
+
+**Takeaway:**
+- Keep E2B as the default, with the directive on.
+- E4B is more reliable on numbers, at about twice the latency and memory. Whether that's affordable is a question for the phone: GPU latency, and the increased-memory entitlement.
+
+**LiteRT-LM findings from the same work** (0.18.0, Swift):
+- **A 10-minute stall.** If a conversation's last reference is released on LiteRT-LM's callback thread, its destructor waits for that same thread and the whole engine stalls for 10 minutes.
+- **Cancel doesn't stop generation by itself.** Cancelling the task that reads the stream doesn't stop generation; only `Conversation.cancel()` does.
+
+The adapter's `ConversationLease` handles both. With it, a cancel stops generation in about 30 ms, and 20 phrases in a row run with no stall.
+
+The fixtures are in `Fixtures/` and the Python scripts, with instructions for re-running them, are in `tools/mac-eval/`.
