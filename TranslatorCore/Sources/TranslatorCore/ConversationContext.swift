@@ -11,16 +11,19 @@ public struct Phrase: Equatable, Sendable {
 
 /// Rolling conversation memory, kept separately per direction so that
 /// English→Spanish and Spanish→English never mix. This matches the svc's
-/// per-direction deques. It lives for one session: the app creates a fresh one
-/// on every Start.
+/// per-direction deques. It lives for one session (one translation run).
 public struct ConversationContext: Sendable {
+    public static let defaultMaxPhrases = 10
+
     public let maxPhrases: Int
     private var storage: [Direction: [Phrase]] = [:]
 
-    public init(maxPhrases: Int = 10) {
+    public init(maxPhrases: Int = ConversationContext.defaultMaxPhrases) {
+        precondition(maxPhrases >= 0, "maxPhrases must not be negative")
         self.maxPhrases = maxPhrases
     }
 
+    /// The remembered phrases for a direction, oldest first.
     public func phrases(for direction: Direction) -> [Phrase] {
         storage[direction] ?? []
     }

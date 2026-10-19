@@ -1,5 +1,5 @@
 import Testing
-@testable import TranslatorCore
+import TranslatorCore
 
 @Suite struct ConversationContextTests {
     let enEs = Direction(source: .english, target: .spanish)
@@ -13,15 +13,13 @@ import Testing
         #expect(ConversationContext().maxPhrases == 10)
     }
 
-    @Test func keepsOnlyTheMostRecentPhrases() {
-        var context = ConversationContext(maxPhrases: 10)
-        for i in 1...12 {
+    @Test func evictsExactlyTheOldestPhraseOnceOverTheLimit() {
+        var context = ConversationContext(maxPhrases: 3)
+        for i in 1...6 {
             context.append(Phrase(sourceText: "s\(i)", targetText: "t\(i)"), for: enEs)
+            let window = context.phrases(for: enEs).map(\.sourceText)
+            #expect(window == (max(1, i - 2)...i).map { "s\($0)" })
         }
-        let phrases = context.phrases(for: enEs)
-        #expect(phrases.count == 10)
-        #expect(phrases.first == Phrase(sourceText: "s3", targetText: "t3"))
-        #expect(phrases.last == Phrase(sourceText: "s12", targetText: "t12"))
     }
 
     @Test func keepsDirectionsSeparate() {
@@ -31,10 +29,12 @@ import Testing
         #expect(context.phrases(for: enEs) == [Phrase(sourceText: "Hello", targetText: "Hola")])
     }
 
-    @Test func removeAllForgetsEverything() {
+    @Test func removeAllForgetsEveryDirection() {
         var context = ConversationContext()
         context.append(Phrase(sourceText: "Hello", targetText: "Hola"), for: enEs)
+        context.append(Phrase(sourceText: "Hola", targetText: "Hello"), for: esEn)
         context.removeAll()
         #expect(context.phrases(for: enEs).isEmpty)
+        #expect(context.phrases(for: esEn).isEmpty)
     }
 }

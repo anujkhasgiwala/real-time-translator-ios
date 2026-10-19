@@ -22,7 +22,8 @@ public enum Language: String, CaseIterable, Codable, Sendable, Identifiable {
 }
 
 /// A translation direction: the language the speaker uses and the language
-/// they're translated into.
+/// they're translated into. `source` and `target` are expected to differ; the
+/// UI enforces this.
 public struct Direction: Hashable, Sendable {
     public let source: Language
     public let target: Language

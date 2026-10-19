@@ -4,12 +4,17 @@
 # With only the Command Line Tools installed (no Xcode), SwiftPM's default build
 # system can't start and Swift Testing isn't on the default search paths, so we
 # use the native build system and point it at the CLT's Testing framework.
+#
+# That branch is a stopgap for machines without Xcode (`--build-system native`
+# is deprecated). Once Xcode is installed and selected with `xcode-select -s`,
+# the script uses plain `swift test`.
 set -euo pipefail
 cd "$(dirname "$0")/../TranslatorCore"
 
-if xcode-select -p | grep -q CommandLineTools; then
-  frameworks=/Library/Developer/CommandLineTools/Library/Developer/Frameworks
-  libs=/Library/Developer/CommandLineTools/Library/Developer/usr/lib
+developer_dir="$(xcode-select -p)"
+if [[ "$developer_dir" == *CommandLineTools* ]]; then
+  frameworks="$developer_dir/Library/Developer/Frameworks"
+  libs="$developer_dir/Library/Developer/usr/lib"
   exec swift test --build-system native \
     -Xswiftc -F -Xswiftc "$frameworks" \
     -Xlinker -F -Xlinker "$frameworks" \
