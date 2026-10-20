@@ -21,6 +21,7 @@ case $# in
   2) [[ $2 == --espeak-only ]] || usage; ESPEAK_ONLY=true ;;
   *) usage ;;
 esac
+[[ -n $1 ]] || usage  # else it downloads everything, then fails to make ""
 DEST=$1
 API="https://huggingface.co/api/models/$REPO/tree/$REV"
 BASE="https://huggingface.co/$REPO/resolve/$REV"
