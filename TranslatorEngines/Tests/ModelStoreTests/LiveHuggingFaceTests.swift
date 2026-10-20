@@ -7,8 +7,8 @@ import Testing
 ///     HF_LIVE_TESTS=1 scripts/test-engines.sh --filter LiveHuggingFaceTests
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["HF_LIVE_TESTS"] != nil, "set HF_LIVE_TESTS=1"))
 struct LiveHuggingFaceTests {
-    let directory = FileManager.default.temporaryDirectory
-        .appendingPathComponent("LiveHuggingFaceTests-\(UUID().uuidString)")
+    private let temporary = TemporaryDirectory("LiveHuggingFaceTests")
+    var directory: URL { temporary.url }
 
     @Test func downloadsAndVerifiesTheSmallKokoroFile() async throws {
         let tokens = try #require(ModelCatalog.kokoro.files.first { $0.name == "tokens.txt" })
@@ -25,12 +25,19 @@ struct LiveHuggingFaceTests {
         let part = store.location(of: voices, in: pack).appendingPathExtension("part")
 
         let first = Task { try await store.download(pack) }
-        while fileSize(part) < 5_000_000 {
+        // Offline, the part never grows, so give up rather than wait forever.
+        let deadline = ContinuousClock.now + .seconds(60)
+        while size(of: part) < 5_000_000 {
+            guard ContinuousClock.now < deadline else {
+                first.cancel()
+                Issue.record("voices.bin didn't reach 5 MB in 60 s: \(await first.result)")
+                return
+            }
             try await Task.sleep(for: .milliseconds(20))
         }
         first.cancel()
         _ = await first.result
-        let kept = fileSize(part)
+        let kept = size(of: part)
         #expect(kept >= 5_000_000 && kept < voices.size)
 
         let reports = ProgressLog()
@@ -38,9 +45,5 @@ struct LiveHuggingFaceTests {
         // Resumed, not restarted: the first report already counts what was kept.
         #expect(try #require(reports.downloaded.first) >= kept)
         #expect(await store.isReady(pack))
-    }
-
-    private func fileSize(_ url: URL) -> Int64 {
-        ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
     }
 }

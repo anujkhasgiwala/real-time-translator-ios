@@ -4,8 +4,8 @@ import Testing
 @testable import ModelStore
 
 @Suite struct ModelStoreTests {
-    let directory = FileManager.default.temporaryDirectory
-        .appendingPathComponent("ModelStoreTests-\(UUID().uuidString)")
+    private let temporary = TemporaryDirectory("ModelStoreTests")
+    var directory: URL { temporary.url }
 
     func makeStore(availableSpace: Int64? = .max) -> ModelStore {
         let configuration = URLSessionConfiguration.ephemeral
@@ -50,12 +50,22 @@ import Testing
         #expect(try Data(contentsOf: store.location(of: file, in: pack)) == body)
     }
 
-    @Test func anInterruptedDownloadKeepsWhatItGotAndResumesLater() async throws {
-        let (file, body) = StubServer.file("model.bin", failAfter: 120_000)
+    @Test(.timeLimit(.minutes(1)))
+    func anInterruptedDownloadKeepsWhatItGotAndResumesLater() async throws {
+        let seen = Latch()
+        defer { seen.open() }
+        // Drops the connection after 120,000 bytes, once the progress callback has seen
+        // them all, so they're on disk however URLSession schedules its deliveries.
+        // (Each delivery here is far more than the 1% that's always reported.)
+        let (file, body) = StubServer.file("model.bin", pauseAfter: 120_000, until: seen, thenFail: true)
         let pack = ModelPack(id: "test", files: [file])
         let store = makeStore()
 
-        await #expect(throws: URLError.self) { try await store.download(pack) }
+        await #expect(throws: URLError.self) {
+            try await store.download(pack) { progress in
+                if case let .downloading(done, _) = progress, done >= 120_000 { seen.open() }
+            }
+        }
         #expect(try Data(contentsOf: part(of: file, in: pack)) == body.prefix(120_000))
 
         StubServer.serve(file.url, body: body)
@@ -410,12 +420,46 @@ import Testing
         for pack in [ModelCatalog.gemmaE2B, ModelCatalog.gemmaE4B, ModelCatalog.kokoro] {
             for file in pack.files {
                 #expect(file.url.absoluteString.hasPrefix("https://huggingface.co/"))
-                #expect(file.url.path.contains("/resolve/"))
-                #expect(file.sha256.count == 64 && file.sha256 == file.sha256.lowercased())
+                let pinned = revision(of: file)
+                #expect(pinned.map(isLowercaseHex(digits: 40)) == true, "\(file.name) is at \(pinned ?? "no revision"), not a commit")
+                #expect(isLowercaseHex(digits: 64)(file.sha256))
                 #expect(file.url.lastPathComponent == file.name)
             }
         }
         #expect(ModelCatalog.kokoro.files.map(\.name) == ["model.onnx", "voices.bin", "tokens.txt"])
+    }
+
+    /// The script fetches the app's bundled espeak-ng data from the same Kokoro
+    /// commit the app downloads its model from.
+    @Test func fetchKokoroPinsTheCatalogsKokoroRevision() throws {
+        let script = try String(contentsOf: repositoryRoot.appendingPathComponent("scripts/fetch-kokoro.sh"), encoding: .utf8)
+        let lines = script.split(separator: "\n")
+        let repo = try #require(lines.first { $0.hasPrefix("REPO=") }?.dropFirst("REPO=".count))
+        let rev = try #require(lines.first { $0.hasPrefix("REV=") }?.dropFirst("REV=".count))
+
+        for file in ModelCatalog.kokoro.files {
+            #expect(file.url.absoluteString.hasPrefix("https://huggingface.co/\(repo)/resolve/"))
+            #expect(revision(of: file) == String(rev))
+        }
+    }
+
+    /// The commit in a "https://huggingface.co/<owner>/<repo>/resolve/<revision>/<path>" URL.
+    private func revision(of file: ModelFile) -> String? {
+        let components = file.url.pathComponents  // "/", owner, repo, "resolve", revision, path...
+        guard components.count > 5, components[3] == "resolve" else { return nil }
+        return components[4]
+    }
+
+    private func isLowercaseHex(digits: Int) -> (String) -> Bool {
+        { $0.count == digits && $0.allSatisfy { "0123456789abcdef".contains($0) } }
+    }
+
+    private var repositoryRoot: URL {
+        URL(fileURLWithPath: #filePath)  // TranslatorEngines/Tests/ModelStoreTests/ModelStoreTests.swift
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
     }
 
     /// Synchronous on purpose: memory that's only freed when the job ends shows up
@@ -590,6 +634,21 @@ import Testing
     }
 }
 
+/// A "<prefix>-<UUID>" directory under the system temp dir, removed when the test
+/// that made it ends: Swift Testing makes a suite instance per test and drops it
+/// afterwards, and this goes with it.
+final class TemporaryDirectory: Sendable {
+    let url: URL
+
+    init(_ prefix: String) {
+        url = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: url)
+    }
+}
+
 /// The file's size, or 0 when there's no file.
 func size(of url: URL) -> Int64 {
     ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
@@ -647,11 +706,12 @@ final class StubServer: URLProtocol, @unchecked Sendable {
     struct Behavior: Sendable {
         var body: Data
         var honorsRange = true
-        var failAfter: Int?
         var status: Int?
         /// Sends this many bytes, then waits for `resume` to open before going on.
         var pauseAfter: Int?
         var resume: Latch?
+        /// Drops the connection when resumed, instead of sending the rest.
+        var failsWhenResumed = false
         /// Answers every range request from this offset, whatever was asked for.
         var rangeStart: Int?
         /// The total its Content-Range headers give, instead of the body's size.
@@ -670,18 +730,18 @@ final class StubServer: URLProtocol, @unchecked Sendable {
         _ name: String,
         bytes: Int = 300_000,
         honorsRange: Bool = true,
-        failAfter: Int? = nil,
         status: Int? = nil,
         pauseAfter: Int? = nil,
-        until resume: Latch? = nil
+        until resume: Latch? = nil,
+        thenFail failsWhenResumed: Bool = false
     ) -> (ModelFile, Data) {
         var body = Data(count: bytes)
         body.withUnsafeMutableBytes { arc4random_buf($0.baseAddress, bytes) }
         let url = URL(string: "https://stub.test/\(UUID().uuidString)/\(name)")!
-        let behavior = Behavior(
-            body: body, honorsRange: honorsRange, failAfter: failAfter, status: status, pauseAfter: pauseAfter, resume: resume
-        )
-        lock.withLock { behaviors[url] = behavior }
+        serve(url, Behavior(
+            body: body, honorsRange: honorsRange, status: status,
+            pauseAfter: pauseAfter, resume: resume, failsWhenResumed: failsWhenResumed
+        ))
         let hash = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
         return (ModelFile(name: name, url: url, size: Int64(bytes), sha256: hash), body)
     }
@@ -725,22 +785,25 @@ final class StubServer: URLProtocol, @unchecked Sendable {
         }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        guard behavior.status.map({ $0 < 400 }) ?? true else {
-            client?.urlProtocolDidFinishLoading(self)
+        guard status < 400 else {
+            finish()
             return
         }
-        let end = min(behavior.failAfter ?? body.count, body.count)
-        if let pauseAfter = behavior.pauseAfter, let resume = behavior.resume {
-            send(body, from: 0, upTo: min(pauseAfter, end))
-            resume.whenOpen { [self] in
-                DispatchQueue.global().async { [self] in
-                    send(body, from: min(pauseAfter, end), upTo: end)
-                    finish(failing: behavior.failAfter != nil)
+        guard let pauseAfter = behavior.pauseAfter, let resume = behavior.resume else {
+            send(body, from: 0, upTo: body.count)
+            finish()
+            return
+        }
+        send(body, from: 0, upTo: min(pauseAfter, body.count))
+        resume.whenOpen { [self] in
+            DispatchQueue.global().async { [self] in
+                if behavior.failsWhenResumed {
+                    fail()
+                } else {
+                    send(body, from: min(pauseAfter, body.count), upTo: body.count)
+                    finish()
                 }
             }
-        } else {
-            send(body, from: 0, upTo: end)
-            finish(failing: behavior.failAfter != nil)
         }
     }
 
@@ -764,20 +827,16 @@ final class StubServer: URLProtocol, @unchecked Sendable {
         }
     }
 
-    private func finish(failing: Bool) {
-        if failing {
-            // Drop the connection a moment later, as a real network would. Failing at
-            // once makes URLSession discard the bytes it hasn't handed over yet.
-            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(100)) { [self] in
-                guard !stopped else { return }
-                client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
-            }
-        } else if !stopped {
-            client?.urlProtocolDidFinishLoading(self)
-        }
+    private func finish() {
+        guard !stopped else { return }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    private func fail() {
+        guard !stopped else { return }
+        client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
     }
 }
-
 
 /// A clock that moves only when told to.
 final class FakeClock: @unchecked Sendable {
