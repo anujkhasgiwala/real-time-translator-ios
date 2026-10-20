@@ -42,8 +42,11 @@ struct LiveHuggingFaceTests {
 
         let reports = ProgressLog()
         try await store.download(pack) { reports.append($0) }
-        // Resumed, not restarted: the first report already counts what was kept.
+        // Resumed, not restarted: the CDN's Content-Range continued the part, so the
+        // bytes never fell back below what was kept.
         #expect(try #require(reports.downloaded.first) >= kept)
+        #expect(reports.downloaded.allSatisfy { $0 >= kept })
+        #expect(reports.downloaded.last == voices.size)
         #expect(await store.isReady(pack))
     }
 }
