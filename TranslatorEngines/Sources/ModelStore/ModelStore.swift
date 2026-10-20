@@ -72,8 +72,8 @@ public actor ModelStore {
     /// Downloads and verifies whatever the pack is missing, resuming partial files.
     ///
     /// Throws `CancellationError` when the calling task is cancelled, or when the
-    /// pack is deleted meanwhile, and a `ModelStoreError` or `URLError` when the
-    /// download fails. Calling again resumes it.
+    /// pack is deleted meanwhile. A failed download throws a `ModelStoreError`, a
+    /// `URLError`, or a file system error, and calling again resumes it.
     ///
     /// - Parameter progress: called once at the start, counting the bytes already
     ///   on disk, then as the download goes: about every 100 ms or 1% of the pack,

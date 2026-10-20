@@ -10,7 +10,7 @@ public enum DownloadProgress: Sendable, Equatable {
 }
 
 /// What happens to one file's transfer, as its callers hear it.
-enum TransferEvent: Sendable, Equatable {
+enum TransferEvent: Sendable {
     /// The bytes of the file on disk.
     case onDisk(Int64)
     case verifying

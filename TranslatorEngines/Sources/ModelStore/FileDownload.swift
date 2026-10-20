@@ -115,7 +115,8 @@ final class FileDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard !lock.withLock({ overran }) else { return }
+        // Data can still arrive after the request was stopped; none of it belongs in the part.
+        guard lock.withLock({ !overran && failure == nil }) else { return }
         do {
             try handle.write(contentsOf: data)
         } catch {

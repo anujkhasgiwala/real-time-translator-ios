@@ -27,10 +27,13 @@ public struct ModelFile: Sendable, Hashable {
 
 /// Files that are downloaded, and loaded, together.
 public struct ModelPack: Sendable, Hashable, Identifiable {
+    /// Names the pack's folder in the store, so it's a plain file name.
     public let id: String
     public let files: [ModelFile]
 
+    /// The files share the pack's folder, so their names must differ.
     public init(id: String, files: [ModelFile]) {
+        precondition(Set(files.map(\.name)).count == files.count, "Two files in pack \(id) have the same name")
         self.id = id
         self.files = files
     }
