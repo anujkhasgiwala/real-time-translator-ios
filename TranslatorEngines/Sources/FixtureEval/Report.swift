@@ -87,8 +87,9 @@ public struct FixtureResult: Codable, Equatable, Sendable {
     }
 }
 
-/// The run's settings and results, written by --out.
-public struct RunRecord: Codable, Sendable {
+/// The run's settings and results, written by --out. Only written, never read back, so
+/// older records missing a newer field don't need to decode.
+public struct RunRecord: Encodable, Sendable {
     /// When the run started, in ISO 8601.
     public let date: String
     /// The hardware model, e.g. "Mac14,6" or "iPhone17,2".
@@ -166,8 +167,12 @@ public struct RunEnvironment: Sendable, Equatable {
 
     /// The model identifier, from sysctl. A Mac keeps it in hw.model, where hw.machine
     /// says "arm64"; an iPhone keeps it in hw.machine, where hw.model is a board name
-    /// like "D94AP".
+    /// like "D94AP". The Simulator's hw.machine is the Mac's "arm64", so there it's the
+    /// simulated device's identifier instead.
     static func hardwareModel() -> String {
+        if isSimulator, let simulated = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] {
+            return simulated
+        }
         #if os(macOS)
         let name = "hw.model"
         #else
@@ -178,6 +183,14 @@ public struct RunEnvironment: Sendable, Equatable {
         var bytes = [UInt8](repeating: 0, count: size)
         guard sysctlbyname(name, &bytes, &size, nil, 0) == 0 else { return "unknown" }
         return String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+    }
+
+    private static var isSimulator: Bool {
+        #if targetEnvironment(simulator)
+        true
+        #else
+        false
+        #endif
     }
 }
 

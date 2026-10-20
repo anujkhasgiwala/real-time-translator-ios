@@ -38,7 +38,7 @@ public func normalized(_ text: String) -> String {
         var kind = ScalarKind(scalar)
         if kind == .mark {
             kind = previous
-        } else if Set([previous, kind]) == [.digit, .letter] {
+        } else if (previous, kind) == (.digit, .letter) || (previous, kind) == (.letter, .digit) {
             scalars.append(" ")
         }
         scalars.append(kind == .separator ? " " : scalar)

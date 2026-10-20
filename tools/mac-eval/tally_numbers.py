@@ -14,9 +14,13 @@ renderings ("numbers") as whole words, after the same normalizing as FixtureEval
 number, which keeps "25,00 €" matching "25". A row without a translation (no
 speech, a model error) counts as not right, as in engine-eval's report.
 
-One known difference, in text the model doesn't produce: a combining mark right
-after a space is dropped by the Swift version, which splits on whole characters,
-and kept here.
+Known differences, all in text the model doesn't produce:
+- a combining mark right after a space is dropped by the Swift version, which
+  splits on whole characters, and kept here;
+- a final capital sigma lowercases to "ς" here but to "σ" in Swift, which maps
+  each character on its own;
+- U+001C to U+001F separate words here, since str.split() counts them as
+  whitespace, but not in Swift.
 """
 import json
 import sys
@@ -43,7 +47,7 @@ def normalized(text):
         k = kind(c)
         if k == "mark":
             k = previous
-        elif {previous, k} == {"digit", "letter"}:
+        elif (previous, k) in (("digit", "letter"), ("letter", "digit")):
             out.append(" ")
         out.append(" " if k == "separator" else c)
         previous = k
