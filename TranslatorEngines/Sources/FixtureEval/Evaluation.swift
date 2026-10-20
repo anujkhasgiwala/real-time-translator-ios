@@ -33,8 +33,10 @@ extension FixtureEvalError: CustomStringConvertible {
 /// - **Timing:** every outcome gets `modelSeconds`, measured from just before the phrase
 ///   is submitted. Failures too, so a slow one still counts in the medians.
 /// - **Timeout:** `timeout` covers the whole fixture, from submit to the outcome, plus the
-///   speech when waiting for it. A fixture that runs out of time comes back as a
-///   `.modelError` that says so, with the time it took.
+///   speech when waiting for it. If the model runs out of time, the result is a
+///   `.modelError` that says so, with the time it took. If only the speech does, the
+///   transcript is kept, with its status, translation and model time, and `detail` says
+///   the speech timed out: a hung voice isn't the model's fault.
 /// - **Errors:** it throws `FixtureEvalError` for a fixture it can't run or for events that
 ///   end without an outcome, and `CancellationError` when its task is cancelled, rather
 ///   than report an outcome it didn't see. The pipeline is stopped on every way out.
@@ -55,22 +57,26 @@ public func evaluate(
 
     let submitted = ContinuousClock.now
     await pipeline.submit(audio.samples)
-    let ending = await firstEnding(
-        of: fixture, in: pipeline.events, submitted: submitted, waitForSpeech: waitForSpeech, timeout: timeout
+    let (reading, timedOut) = await read(
+        pipeline.events, of: fixture, submitted: submitted, waitForSpeech: waitForSpeech, timeout: timeout
     )
     await pipeline.stop()
 
     try Task.checkCancellation()
+    let limit = String(format: "%g s", timeout.inSeconds)
     var result: FixtureResult
-    switch ending {
-    case .outcome(let outcome?):
+    switch reading {
+    case .outcome(let outcome):
         result = outcome
-    case .outcome(nil):
-        throw FixtureEvalError.noOutcome(fixture: fixture.id)
-    case .timedOut:
+    case .unspoken(let transcribed) where timedOut:
+        result = transcribed
+        result.detail = "speech timed out after \(limit)"
+    case .nothing where timedOut:
         result = FixtureResult(fixture, status: .modelError)
-        result.detail = "timed out after \(String(format: "%g", timeout.inSeconds)) s"
+        result.detail = "timed out after \(limit)"
         result.modelSeconds = elapsedSeconds(since: submitted)
+    case .unspoken, .nothing:
+        throw FixtureEvalError.noOutcome(fixture: fixture.id)
     }
     result.scoreNumber(against: fixture)
     return result
@@ -88,46 +94,73 @@ extension FixtureResult {
     }
 }
 
-/// How the wait for a fixture's outcome ended.
-private enum Ending: Sendable {
-    /// The events gave the outcome, or ended without one (nil).
-    case outcome(FixtureResult?)
-    case timedOut
+/// What reading a phrase's events gave.
+enum Reading: Equatable, Sendable {
+    /// The phrase's outcome, and its speech when waiting for it.
+    case outcome(FixtureResult)
+    /// A transcript whose speech hadn't finished when the reading stopped.
+    case unspoken(FixtureResult)
+    /// No outcome at all.
+    case nothing
 }
 
-/// Races the events against `timeout`. The loser is cancelled, and both tasks have
-/// finished by the time this returns, so nothing outlives `evaluate`.
-private func firstEnding(
+/// One of the two tasks racing in `read`.
+private enum Racer: Sendable {
+    case reader(Reading)
+    case timer
+}
+
+/// Reads `events`, racing them against `timeout`. Whichever finishes first, the other
+/// is cancelled, and a cancelled reader still hands back what it had, such as a
+/// transcript whose speech was going on. `timedOut` is whether the timer finished first.
+///
+/// No task of the group outlives this call. The pipeline's own work can: a voice call
+/// that ignores cancellation, or LiteRT-LM winding down, goes on briefly after `stop()`,
+/// as the pipeline's contract allows.
+private func read(
+    _ events: AsyncStream<PipelineEvent>,
     of fixture: Fixture,
-    in events: AsyncStream<PipelineEvent>,
     submitted: ContinuousClock.Instant,
     waitForSpeech: Bool,
     timeout: Duration
-) async -> Ending {
-    await withTaskGroup(of: Ending.self) { group in
+) async -> (reading: Reading, timedOut: Bool) {
+    await withTaskGroup(of: Racer.self) { group in
         group.addTask {
-            .outcome(await collectOutcome(of: fixture, in: events, submitted: submitted, waitForSpeech: waitForSpeech))
+            .reader(await collectOutcome(of: fixture, in: events, submitted: submitted, waitForSpeech: waitForSpeech))
         }
         group.addTask {
             // A cancelled sleep ends here too. evaluate checks for cancellation before
             // it believes a timeout.
             try? await Task.sleep(for: timeout)
-            return .timedOut
+            return .timer
         }
-        defer { group.cancelAll() }
-        return await group.next() ?? .outcome(nil)
+        var reading = Reading.nothing
+        var readerFinished = false
+        var timedOut = false
+        while let racer = await group.next() {
+            group.cancelAll()
+            switch racer {
+            case .reader(let result):
+                reading = result
+                readerFinished = true
+            case .timer:
+                timedOut = !readerFinished
+            }
+        }
+        return (reading, timedOut)
     }
 }
 
 /// Reads `events` until the phrase's outcome, and on until its speech is done when
-/// `waitForSpeech` is set. Every outcome is timed from `submitted`. Nil when the events
-/// end first, as they do when the task is cancelled.
+/// `waitForSpeech` is set. Every outcome is timed from `submitted`. The events can end
+/// first, as they do when the task is cancelled; a transcript whose speech was going on
+/// then comes back as `.unspoken`.
 func collectOutcome(
     of fixture: Fixture,
     in events: AsyncStream<PipelineEvent>,
     submitted: ContinuousClock.Instant,
     waitForSpeech: Bool
-) async -> FixtureResult? {
+) async -> Reading {
     func outcome(_ status: FixtureResult.Status, detail: String? = nil) -> FixtureResult {
         var result = FixtureResult(fixture, status: status)
         result.detail = detail
@@ -144,27 +177,26 @@ func collectOutcome(
             result.translation = entry.target
             result.similarity = similarity(entry.source, fixture.text)
             result.firstTokenSeconds = entry.firstTokenSeconds
-            guard waitForSpeech else { return result }
+            guard waitForSpeech else { return .outcome(result) }
             transcribed = result
         case .speech(let chunk):
             transcribed?.addSpeech(chunk, at: elapsedSeconds(since: submitted))
         case .speechSkipped:
             transcribed?.addSkippedSentence()
         case .speechDone:
-            return transcribed
+            return transcribed.map(Reading.outcome) ?? .nothing
         case .noSpeech:
-            return outcome(.noSpeech)
+            return .outcome(outcome(.noSpeech))
         case .unintelligible(_, let raw):
-            return outcome(.unintelligible, detail: raw)
+            return .outcome(outcome(.unintelligible, detail: raw))
         case .modelError(_, let message):
-            return outcome(.modelError, detail: message)
+            return .outcome(outcome(.modelError, detail: message))
         case .translating, .fatal:
             // `.fatal` only ever follows a `.modelError`, which has already returned.
             continue
         }
     }
-    // A transcript without its speech is no outcome either: its speech timings would be short.
-    return nil
+    return transcribed.map(Reading.unspoken) ?? .nothing
 }
 
 private extension FixtureResult {

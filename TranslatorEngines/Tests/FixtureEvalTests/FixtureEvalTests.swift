@@ -298,20 +298,45 @@ import TranslatorCore
         try await waitUntil { model.endings == ["cancelled"] }
     }
 
-    @Test func eventsThatEndWithoutAnOutcomeGiveNone() async throws {
+    @Test func aVoiceThatHangsKeepsTheTranscriptAndBlamesTheSpeech() async throws {
+        // The model answers at once. The voice speaks the first sentence, then hangs on
+        // the second, deaf to cancellation, as Kokoro would.
+        let model = CannedModel("English: The train leaves at 7:45\nItalian: Il treno parte. Alle 7:45.")
+        let gate = Gate()
+        let result = try await evaluate(
+            try fixture("en-08"), in: Self.fixtures, model: model, voice: OneSecondVoice(held: ("Alle 7:45.", gate)),
+            preserveNumbers: true, waitForSpeech: true, timeout: .milliseconds(500)
+        )
+        await gate.open()  // so the voice's call doesn't outlive the test
+        #expect(result.status == .ok)
+        #expect(result.translation == "Il treno parte. Alle 7:45.")
+        #expect(result.numbersRight == true)
+        #expect(result.detail == "speech timed out after 0.5 s")
+        let modelSeconds = try #require(result.modelSeconds)
+        #expect(modelSeconds < 0.5, "the model's own time, not the timeout's")
+        #expect(result.synthesisSeconds?.count == 1)  // the sentence spoken before the hang
+        #expect(result.firstAudioSeconds != nil)
+    }
+
+    @Test func eventsThatEndEarlyGiveWhatTheReaderHad() async throws {
         let en01 = try fixture("en-01")
         let (silent, silentSink) = AsyncStream.makeStream(of: PipelineEvent.self)
         silentSink.yield(.translating(phraseID: 1))
         silentSink.finish()
-        #expect(await collectOutcome(of: en01, in: silent, submitted: .now, waitForSpeech: false) == nil)
+        #expect(await collectOutcome(of: en01, in: silent, submitted: .now, waitForSpeech: false) == .nothing)
 
-        // Waiting for speech, a transcript whose speech never finished isn't an outcome either.
+        // Waiting for speech, a transcript whose speech never finished comes back unspoken.
         let (unspoken, unspokenSink) = AsyncStream.makeStream(of: PipelineEvent.self)
         unspokenSink.yield(.transcript(TranscriptEntry(
             phraseID: 1, source: "Nice to meet you", target: "Mucho gusto.", isValid: true, firstTokenSeconds: 0.5, modelSeconds: 1
         )))
         unspokenSink.finish()
-        #expect(await collectOutcome(of: en01, in: unspoken, submitted: .now, waitForSpeech: true) == nil)
+        let reading = await collectOutcome(of: en01, in: unspoken, submitted: .now, waitForSpeech: true)
+        guard case .unspoken(let result) = reading else {
+            Issue.record("expected an unspoken transcript, got \(reading)")
+            return
+        }
+        #expect(result.status == .ok && result.translation == "Mucho gusto.")
     }
 
     @Test func aFixtureThePipelineCantRunThrowsInsteadOfTrapping() async throws {
@@ -411,14 +436,35 @@ private final class StalledModel: TranslationModel, @unchecked Sendable {
     }
 }
 
-/// One second of silence per sentence, except for the sentence it fails on.
+/// One second of silence per sentence, except for the sentence it fails on and the one
+/// it's held on.
 private struct OneSecondVoice: SpeechSynthesizer {
     struct Failure: Error {}
     var failing: String?
+    /// Waits at the gate, deaf to cancellation, as Kokoro would be.
+    var held: (sentence: String, gate: Gate)?
 
     func synthesize(_ text: String, language: Language) async throws -> SynthesizedAudio {
         if text == failing { throw Failure() }
+        if let held, text == held.sentence { await held.gate.wait() }
         return SynthesizedAudio(samples: [Float](repeating: 0, count: 24_000), sampleRate: 24_000)
+    }
+}
+
+/// A latch that holds a fake in the middle of a call.
+private actor Gate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        guard !isOpen else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        waiters.forEach { $0.resume() }
+        waiters.removeAll()
     }
 }
 
