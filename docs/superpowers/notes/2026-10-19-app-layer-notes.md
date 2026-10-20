@@ -50,3 +50,12 @@ Keep consuming events and queue the buffers; the pipeline deliberately has no pa
 ## Engines
 
 - **Overlap across Stop and Start.** `stop()` returns before the engines are idle, so a quick Start can briefly run two pipelines' calls on one model. Both engines cope: Kokoro's adapter synthesizes on its own serial queue, and LiteRT-LM runs a second conversation's work after the first. The Gemma plan's `droppingTheStreamStopsLiteRT` test starts a phrase right after dropping one, which covers this.
+
+## Diagnostics (FixtureEval)
+
+Left for the app plan from the FixtureEval review:
+
+- **A summary type for the UI.** `summary(of:)` returns only lines of text. Diagnostics needs a public per-language summary (parsed, valid, similarity, numbers, timings) to lay out itself.
+- **Namespacing.** FixtureEval's public free functions (`evaluate`, `summary`, `normalized`, `similarity`, and also `numbersRight` and `elapsedSeconds`) land in the app's global namespace. Put them under a type.
+- **The production configuration.** Give `evaluate` a `configure: (inout TranslationPipeline.Configuration) -> Void` parameter, so Diagnostics runs the pipeline as the session configures it.
+- **A testable `EngineEval.run`.** Inject the model, so `run` can be tested without Gemma.

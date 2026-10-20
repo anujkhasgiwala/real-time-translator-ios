@@ -14,11 +14,19 @@ import TranslatorCore
 /// It's the Swift counterpart of tools/mac-eval: same fixtures, but through the
 /// app's own code. The evaluation and scoring live in FixtureEval, which the app's
 /// Diagnostics screen shares.
+///
+/// Its similarity isn't comparable with score.py's. That script uses difflib's ratio
+/// rather than an edit distance, and its punctuation strip breaks Devanagari vowel
+/// signs, so the same Hindi transcript scores differently. In both, a number heard
+/// right but spelled out ("seven forty-five" for "7:45") lowers similarity.
 @main
 struct EngineEval {
     static func main() async {
+        setvbuf(stdout, nil, _IOLBF, 0)  // line by line into a pipe too, so progress shows as it happens
         do {
             try await run(Options.parse(Array(CommandLine.arguments.dropFirst())))
+        } catch is HelpRequested {
+            print(Options.usage)
         } catch let error as UsageError {
             FileHandle.standardError.write(Data("engine-eval: \(error.message)\n\n\(Options.usage)\n".utf8))
             exit(2)
@@ -30,18 +38,13 @@ struct EngineEval {
 
     static func run(_ options: Options) async throws {
         let environment = RunEnvironment.current()
-        let fixtures = try Fixture.all(in: options.fixtures)
-            .filter { options.only.isEmpty || options.only.contains($0.id) }
-        guard !fixtures.isEmpty else { throw UsageError(message: "no fixtures match --only") }
+        let fixtures = try options.selectedFixtures(from: Fixture.all(in: options.fixtures))
+        guard !fixtures.isEmpty else { throw RunError("\(options.fixtures.path)/fixtures.json lists no fixtures") }
+        try checkBeforeLoading(fixtures, options)
 
         let settings = options.settings
         let loadStart = ContinuousClock.now
-        let model = try await LiteRTGemmaModel.load(
-            modelURL: options.model,
-            cacheDirectory: FileManager.default.temporaryDirectory
-                .appendingPathComponent("engine-eval-cache/\(settings.backend.rawValue)"),
-            settings: settings
-        )
+        let model = try await LiteRTGemmaModel.load(modelURL: options.model, cacheDirectory: options.cache, settings: settings)
         let voice: any SpeechSynthesizer
         if let kokoro = options.kokoro {
             voice = try SherpaKokoroVoice(modelDirectory: kokoro, espeakData: kokoro.appendingPathComponent("espeak-ng-data"))
@@ -54,7 +57,14 @@ struct EngineEval {
         let seed = settings.seed.map(String.init) ?? "fresh per phrase"
         print("\(options.model.lastPathComponent)  backend=\(settings.backend.rawValue)  "
             + "activation=\(settings.activation.rawValue)  prompt=\(prompt)  order=\(order)  "
-            + "seed=\(seed)  voice=\(options.kokoro == nil ? "none" : "kokoro")  load \(String(format: "%.1f", loadSeconds)) s\n")
+            + "seed=\(seed)  voice=\(options.kokoro == nil ? "none" : "kokoro")  load \(String(format: "%.1f", loadSeconds)) s")
+        if options.warmup {
+            // A cold first phrase pages in the weights, which would skew a small run.
+            let start = ContinuousClock.now
+            _ = try await evaluateKeepingGoing(fixtures[0], options: options, model: model, voice: voice)
+            print("warm-up \(String(format: "%.1f", elapsedSeconds(since: start))) s")
+        }
+        print("")
 
         var results: [FixtureResult] = []
         for run in 1...options.repeatCount {
@@ -62,14 +72,7 @@ struct EngineEval {
                 print("Run \(run) of \(options.repeatCount)")
             }
             for fixture in fixtures {
-                var result = try await evaluate(
-                    fixture,
-                    in: options.fixtures,
-                    model: model,
-                    voice: voice,
-                    preserveNumbers: options.preserveNumbers,
-                    waitForSpeech: options.kokoro != nil
-                )
+                var result = try await evaluateKeepingGoing(fixture, options: options, model: model, voice: voice)
                 result.run = run
                 print(result.line)
                 results.append(result)
@@ -93,9 +96,64 @@ struct EngineEval {
             )
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            try encoder.encode(record).write(to: out)
+            try encoder.encode(record).write(to: out, options: .atomic)
             print("\nWrote \(out.path)")
         }
+    }
+
+    /// Checks what would otherwise stop the run partway, before the model takes seconds to
+    /// load: every fixture can run, and --out names a file in a directory that exists.
+    static func checkBeforeLoading(_ fixtures: [Fixture], _ options: Options) throws {
+        for fixture in fixtures {
+            try fixture.validate(in: options.fixtures)
+        }
+        if let out = options.out {
+            let directory = out.deletingLastPathComponent()
+            guard isDirectory(directory) else { throw RunError("--out: there's no directory \(directory.path)") }
+            guard !isDirectory(out) else { throw RunError("--out: \(out.path) is a directory, not a file") }
+        }
+    }
+
+    private static func isDirectory(_ url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    /// Evaluates one fixture. Events that end without an outcome become a model error
+    /// rather than an error thrown, so one stuck phrase doesn't throw away a long run.
+    static func evaluateKeepingGoing(
+        _ fixture: Fixture,
+        options: Options,
+        model: any TranslationModel,
+        voice: any SpeechSynthesizer
+    ) async throws -> FixtureResult {
+        let start = ContinuousClock.now
+        do {
+            return try await evaluate(
+                fixture,
+                in: options.fixtures,
+                model: model,
+                voice: voice,
+                preserveNumbers: options.preserveNumbers,
+                waitForSpeech: options.kokoro != nil
+            )
+        } catch let error as FixtureEvalError {
+            guard case .noOutcome = error else { throw error }
+            var result = FixtureResult(fixture, status: .modelError)
+            result.detail = "\(error)"
+            result.modelSeconds = elapsedSeconds(since: start)
+            result.scoreNumber(against: fixture)
+            return result
+        }
+    }
+}
+
+/// A problem with the run's inputs, reported without the usage text.
+struct RunError: Error, CustomStringConvertible {
+    let description: String
+
+    init(_ description: String) {
+        self.description = description
     }
 }
 

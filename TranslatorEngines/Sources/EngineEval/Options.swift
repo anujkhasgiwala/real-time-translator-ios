@@ -1,9 +1,14 @@
+import FixtureEval
 import Foundation
 import GemmaEngine
 
 struct UsageError: Error {
     let message: String
 }
+
+/// Thrown by `Options.parse` for --help or -h: the usage goes to stdout, and the exit
+/// status is 0.
+struct HelpRequested: Error {}
 
 /// engine-eval's command line.
 struct Options {
@@ -17,7 +22,10 @@ struct Options {
           --only <id,id,...>                      run only these fixtures
           --repeat <n>                            run every fixture n times (default: 1)
           --kokoro <dir>                          also speak with Kokoro and time it (model files and espeak-ng-data/)
+          --no-warmup                             skip the untimed warm-up phrase before the run
+          --cache <dir>                           LiteRT-LM's cache (default: ~/Library/Caches/engine-eval/<backend>)
           --out <file.json>                       also write every result as JSON
+          -h, --help                              show this help
         """
 
     var model: URL
@@ -27,6 +35,8 @@ struct Options {
     var only: Set<String> = []
     var repeatCount = 1
     var kokoro: URL?
+    var warmup = true
+    var cache: URL
     var out: URL?
 
     static func parse(_ arguments: [String]) throws -> Options {
@@ -38,6 +48,8 @@ struct Options {
         var only: Set<String> = []
         var repeatCount = 1
         var kokoro: URL?
+        var warmup = true
+        var cache: URL?
         var out: URL?
 
         var rest = arguments[...]
@@ -47,6 +59,8 @@ struct Options {
         }
         while let flag = rest.popFirst() {
             switch flag {
+            case "--help", "-h":
+                throw HelpRequested()
             case "--model":
                 model = URL(fileURLWithPath: try value(of: flag))
             case "--fixtures":
@@ -74,7 +88,12 @@ struct Options {
                 }
                 settings.seed = seed
             case "--only":
-                only = Set(try value(of: flag).split(separator: ",").map(String.init))
+                let ids = try value(of: flag).split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                // An empty list would run every fixture, which nobody typing --only means.
+                guard !ids.isEmpty else { throw UsageError(message: "--only needs at least one fixture id") }
+                only = Set(ids)
             case "--repeat":
                 let text = try value(of: flag)
                 guard let count = Int(text), count >= 1 else {
@@ -83,6 +102,10 @@ struct Options {
                 repeatCount = count
             case "--kokoro":
                 kokoro = URL(fileURLWithPath: try value(of: flag))
+            case "--no-warmup":
+                warmup = false
+            case "--cache":
+                cache = URL(fileURLWithPath: try value(of: flag))
             case "--out":
                 out = URL(fileURLWithPath: try value(of: flag))
             default:
@@ -100,7 +123,28 @@ struct Options {
             only: only,
             repeatCount: repeatCount,
             kokoro: kokoro,
+            warmup: warmup,
+            cache: cache ?? defaultCache(for: settings.backend),
             out: out
         )
+    }
+
+    /// The fixtures to run, in file order: all of them, or the ones --only names. An id
+    /// that isn't in fixtures.json is a usage error, so a typo can't quietly shrink the run.
+    func selectedFixtures(from all: [Fixture]) throws -> [Fixture] {
+        guard !only.isEmpty else { return all }
+        let unknown = only.subtracting(all.map(\.id)).sorted()
+        guard unknown.isEmpty else {
+            throw UsageError(message: "--only names fixtures that aren't in fixtures.json: \(unknown.joined(separator: ", "))")
+        }
+        return all.filter { only.contains($0.id) }
+    }
+
+    /// ~/Library/Caches/engine-eval/<backend>. LiteRT-LM keeps a gigabyte or more per
+    /// model there, so it belongs where macOS expects caches, not in the temporary folder,
+    /// which ignores TMPDIR and gets purged.
+    private static func defaultCache(for backend: LiteRTGemmaModel.Settings.Backend) -> URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("engine-eval/\(backend.rawValue)")
     }
 }
