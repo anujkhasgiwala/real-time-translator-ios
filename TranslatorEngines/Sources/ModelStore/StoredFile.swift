@@ -20,7 +20,18 @@ struct StoredFile: Sendable {
 
     var partialSize: Int64 { Self.size(of: part) ?? 0 }
 
-    func fetch(session: URLSession, progress: @escaping @Sendable (Int64) -> Void) async throws {
+    /// Brings the file to verified, unless it already is: fetches what's missing,
+    /// then checks it. The store runs this off its actor, since hashing gigabytes
+    /// takes seconds.
+    func obtain(session: URLSession, progress: @escaping @Sendable (Int64) -> Void) async throws {
+        try Task.checkCancellation()
+        guard !isVerified else { return }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try await fetch(session: session, progress: progress)
+        try verify()
+    }
+
+    private func fetch(session: URLSession, progress: @escaping @Sendable (Int64) -> Void) async throws {
         var offset = partialSize
         if offset > file.size {
             try FileManager.default.removeItem(at: part)
@@ -36,7 +47,7 @@ struct StoredFile: Sendable {
     }
 
     /// Checks size and hash. A file that fails is deleted, so the next attempt starts clean.
-    func verify() throws {
+    private func verify() throws {
         let size = Self.size(of: url) ?? 0
         guard size == file.size else {
             try? FileManager.default.removeItem(at: url)

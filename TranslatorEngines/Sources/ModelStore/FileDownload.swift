@@ -8,6 +8,8 @@ final class FileDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     private var onDisk: Int64  // guarded by lock
     private var failure: (any Error)?  // guarded by lock
     private var continuation: CheckedContinuation<Void, any Error>?  // guarded by lock
+    /// How the task ended, when that happened before anyone waited for it.
+    private var outcome: Result<Void, any Error>?  // guarded by lock
 
     private init(handle: FileHandle, onDisk: Int64, progress: @escaping @Sendable (Int64) -> Void) {
         self.handle = handle
@@ -17,6 +19,10 @@ final class FileDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable 
 
     /// Requests `url` from byte `offset` and appends the body to `part`. A server
     /// that ignores the range sends the whole file, and the part starts over.
+    ///
+    /// `progress` gets the bytes in `part` after each write, on URLSession's
+    /// delegate queue. Cancelling the task cancels the request and throws
+    /// `CancellationError`.
     static func run(
         from url: URL,
         appendingTo part: URL,
@@ -24,6 +30,7 @@ final class FileDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable 
         session: URLSession,
         progress: @escaping @Sendable (Int64) -> Void
     ) async throws {
+        try Task.checkCancellation()
         if !FileManager.default.fileExists(atPath: part.path) {
             FileManager.default.createFile(atPath: part.path, contents: nil)
         }
@@ -40,12 +47,26 @@ final class FileDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable 
         task.delegate = download
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                download.lock.withLock { download.continuation = continuation }
-                task.resume()
+                if download.wait(with: continuation) {
+                    task.resume()
+                }
             }
         } onCancel: {
             task.cancel()
         }
+    }
+
+    /// Keeps the continuation for when the task ends, and says whether to start the
+    /// task. If it already ended, which URLSession does to a task cancelled before
+    /// `resume()`, the continuation is resumed at once instead.
+    private func wait(with continuation: CheckedContinuation<Void, any Error>) -> Bool {
+        let ended: Result<Void, any Error>? = lock.withLock {
+            if outcome == nil { self.continuation = continuation }
+            return outcome
+        }
+        guard let ended else { return true }
+        continuation.resume(with: ended)
+        return false
     }
 
     func urlSession(
@@ -87,14 +108,21 @@ final class FileDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        let (continuation, failure) = lock.withLock {
+        let (continuation, outcome) = lock.withLock {
+            let outcome = Self.outcome(failure: failure, error: error)
             defer { self.continuation = nil }
-            return (self.continuation, self.failure ?? error)
+            if self.continuation == nil { self.outcome = outcome }
+            return (self.continuation, outcome)
         }
-        if let failure {
-            continuation?.resume(throwing: failure)
-        } else {
-            continuation?.resume()
-        }
+        continuation?.resume(with: outcome)
+    }
+
+    /// Our own failure comes first. URLSession's cancel is the task's cancellation,
+    /// so it becomes `CancellationError`.
+    private static func outcome(failure: (any Error)?, error: (any Error)?) -> Result<Void, any Error> {
+        if let failure { return .failure(failure) }
+        if let error = error as? URLError, error.code == .cancelled { return .failure(CancellationError()) }
+        if let error { return .failure(error) }
+        return .success(())
     }
 }
