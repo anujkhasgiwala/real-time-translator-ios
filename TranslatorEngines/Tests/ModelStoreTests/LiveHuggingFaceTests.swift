@@ -22,7 +22,7 @@ struct LiveHuggingFaceTests {
         let voices = try #require(ModelCatalog.kokoro.files.first { $0.name == "voices.bin" })  // 28 MB
         let pack = ModelPack(id: "voices", files: [voices])
         let store = ModelStore(directory: directory)
-        let part = directory.appendingPathComponent("voices.bin.part")
+        let part = store.location(of: voices, in: pack).appendingPathExtension("part")
 
         let first = Task { try await store.download(pack) }
         while fileSize(part) < 5_000_000 {

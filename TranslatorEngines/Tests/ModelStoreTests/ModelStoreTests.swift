@@ -22,29 +22,32 @@ import Testing
         try await store.download(pack)
 
         #expect(await store.isReady(pack))
-        #expect(try Data(contentsOf: store.location(of: file)) == body)
-        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("model.bin.part").path))
+        #expect(store.location(of: file, in: pack) == directory.appendingPathComponent("test/model.bin"))
+        #expect(try Data(contentsOf: store.location(of: file, in: pack)) == body)
+        #expect(!FileManager.default.fileExists(atPath: part(of: file, in: pack).path))
     }
 
     @Test func resumesAPartialFileWithARangeRequest() async throws {
         let (file, body) = StubServer.file("model.bin")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try body.prefix(100_000).write(to: directory.appendingPathComponent("model.bin.part"))
+        let pack = ModelPack(id: "test", files: [file])
+        try write(body.prefix(100_000), to: part(of: file, in: pack))
 
-        try await makeStore().download(ModelPack(id: "test", files: [file]))
+        let store = makeStore()
+        try await store.download(pack)
 
         #expect(StubServer.requests(for: file.url).map { $0.value(forHTTPHeaderField: "Range") } == ["bytes=100000-"])
-        #expect(try Data(contentsOf: directory.appendingPathComponent("model.bin")) == body)
+        #expect(try Data(contentsOf: store.location(of: file, in: pack)) == body)
     }
 
     @Test func startsOverWhenTheServerIgnoresTheRange() async throws {
         let (file, body) = StubServer.file("model.bin", honorsRange: false)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data(repeating: 7, count: 100_000).write(to: directory.appendingPathComponent("model.bin.part"))
+        let pack = ModelPack(id: "test", files: [file])
+        try write(Data(repeating: 7, count: 100_000), to: part(of: file, in: pack))
 
-        try await makeStore().download(ModelPack(id: "test", files: [file]))
+        let store = makeStore()
+        try await store.download(pack)
 
-        #expect(try Data(contentsOf: directory.appendingPathComponent("model.bin")) == body)
+        #expect(try Data(contentsOf: store.location(of: file, in: pack)) == body)
     }
 
     @Test func anInterruptedDownloadKeepsWhatItGotAndResumesLater() async throws {
@@ -53,8 +56,7 @@ import Testing
         let store = makeStore()
 
         await #expect(throws: URLError.self) { try await store.download(pack) }
-        let part = directory.appendingPathComponent("model.bin.part")
-        #expect(try Data(contentsOf: part) == body.prefix(120_000))
+        #expect(try Data(contentsOf: part(of: file, in: pack)) == body.prefix(120_000))
 
         StubServer.serve(file.url, body: body)
         try await store.download(pack)
@@ -70,7 +72,7 @@ import Testing
 
         await #expect(throws: ModelStoreError.wrongHash(file: "model.bin")) { try await store.download(pack) }
         #expect(await !store.isReady(pack))
-        #expect(!FileManager.default.fileExists(atPath: store.location(of: file).path))
+        #expect(!FileManager.default.fileExists(atPath: store.location(of: file, in: pack).path))
     }
 
     @Test func aFileOfTheWrongSizeIsRejected() async throws {
@@ -99,9 +101,10 @@ import Testing
 
     @Test func aPresentFileWithoutTheVerifiedMarkerIsNotReady() async throws {
         let (file, body) = StubServer.file("model.bin")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try body.write(to: directory.appendingPathComponent("model.bin"))
-        #expect(await !makeStore().isReady(ModelPack(id: "test", files: [file])))
+        let pack = ModelPack(id: "test", files: [file])
+        let store = makeStore()
+        try write(body, to: store.location(of: file, in: pack))
+        #expect(await !store.isReady(pack))
     }
 
     @Test func onlyMissingFilesAreFetchedAndProgressReachesTheTotal() async throws {
@@ -109,7 +112,7 @@ import Testing
         let (second, _) = StubServer.file("b.bin")
         let pack = ModelPack(id: "test", files: [first, second])
         let store = makeStore()
-        try await store.download(ModelPack(id: "first", files: [first]))
+        try await store.download(ModelPack(id: "test", files: [first]))
 
         let reports = ProgressLog()
         try await store.download(pack) { done, total in reports.append(done, total) }
@@ -120,12 +123,30 @@ import Testing
         #expect(reports.all.allSatisfy { $0.done >= first.size && $0.done <= pack.totalSize })
     }
 
-    @Test func deleteRemovesFilesMarkersAndPartials() async throws {
+    @Test func packsKeepTheirFilesInTheirOwnFolders() async throws {
+        let (english, _) = StubServer.file("tokens.txt")
+        let (spanish, _) = StubServer.file("tokens.txt")
+        let first = ModelPack(id: "first", files: [english])
+        let second = ModelPack(id: "second", files: [spanish])
+        let store = makeStore()
+
+        try await store.download(first)
+        try await store.download(second)
+        #expect(await store.isReady(first))
+        #expect(await store.isReady(second))
+
+        try await store.delete(first)
+        #expect(await !store.isReady(first))
+        #expect(await store.isReady(second))
+    }
+
+    @Test func deleteRemovesThePacksFolder() async throws {
         let (file, body) = StubServer.file("model.bin")
         let pack = ModelPack(id: "test", files: [file])
         let store = makeStore()
         try await store.download(pack)
-        try body.prefix(10).write(to: directory.appendingPathComponent("model.bin.part"))
+        try write(body.prefix(10), to: part(of: file, in: pack))
+        try write(Data("cache".utf8), to: store.folder(for: pack).appendingPathComponent("litert-cache/x"))
 
         try await store.delete(pack)
 
@@ -158,7 +179,7 @@ import Testing
         let url = try sparseFile(bytes: size)
 
         let before = physicalFootprint()
-        let hash = try ModelStore.sha256(of: url)
+        let hash = try StoredFile.sha256(of: url)
         let growth = physicalFootprint() - before
 
         #expect(hash == sha256OfZeros(count: size))
@@ -169,16 +190,26 @@ import Testing
         let url = try sparseFile(bytes: 64 * 1024 * 1024)
         let hashing = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try ModelStore.sha256(of: url)
+            return try StoredFile.sha256(of: url)
         }
         await #expect(throws: CancellationError.self) { try await hashing.value }
     }
 
+    /// The ".part" an interrupted download of the pack's file leaves.
+    private func part(of file: ModelFile, in pack: ModelPack) -> URL {
+        directory.appendingPathComponent(pack.id).appendingPathComponent(file.name + ".part")
+    }
+
+    /// Writes `data` to `url`, creating its folders.
+    private func write(_ data: Data, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url)
+    }
+
     /// A file of zeros that takes no disk space.
     private func sparseFile(bytes: Int) throws -> URL {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent("sparse.bin")
-        FileManager.default.createFile(atPath: url.path, contents: nil)
+        try write(Data(), to: url)
         let handle = try FileHandle(forWritingTo: url)
         defer { try? handle.close() }
         try handle.truncate(atOffset: UInt64(bytes))
