@@ -214,7 +214,8 @@ import TranslatorCore
     }
 }
 
-@Suite struct EvaluationTests {
+/// The time limit makes a timer that never fires fail a test instead of hanging the run.
+@Suite(.timeLimit(.minutes(1))) struct EvaluationTests {
     /// The repo's Fixtures, found from this file's location.
     static let fixtures = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()  // FixtureEvalTests
