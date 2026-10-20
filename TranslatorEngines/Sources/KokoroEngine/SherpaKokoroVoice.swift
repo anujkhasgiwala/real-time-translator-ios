@@ -192,7 +192,7 @@ public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
     static let spelledLetterWeight = 10
     static let devanagariWeight = 3
     static let digitWeight = 14
-    static let otherWeight = 30
+    static let otherWeight = 40
     static let emojiWeight = 80
 
     /// What each of `characters` weighs against `maxPieceWeight`: about the most phoneme
@@ -244,9 +244,15 @@ public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
     ///   single word, in every voice.
     /// - **Digits: 14.** A number is spoken as words, up to 12.4 tokens a digit: in English
     ///   "7777777777" is 124 tokens.
-    /// - **Other symbols, and letters of other scripts: 30.** The voice spells them out, up
-    ///   to 20 tokens for a symbol and up to 24 for a Thai letter.
+    /// - **Other symbols, and letters of other scripts: 40.** The voice spells them out: up
+    ///   to 20 tokens for a symbol, and for a letter 24 in Thai, 27.5 in Tifinagh and 36 in
+    ///   Ethiopic.
     /// - **Emoji: 80.** An emoji is read as its name, up to 62 tokens: "😍" in Hindi.
+    ///
+    /// A `Character` is weighed by its first scalar and is never split. So a chain of emoji
+    /// joined by zero-width joiners weighs 80, however long it is. Real ones cost up to 62
+    /// tokens, a family of four 49 in Hindi, but 20 people in a chain cost 120, so a chain
+    /// long enough to pass 509 tokens isn't covered.
     static func baseWeight(of character: Character) -> Int {
         guard let scalar = character.unicodeScalars.first else { return latinWeight }
         switch scalar.properties.generalCategory {

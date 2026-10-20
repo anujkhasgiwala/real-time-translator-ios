@@ -123,6 +123,7 @@ import TranslatorCore
         ("emoji", Array(repeating: "\u{1F642}", count: 30).joined(separator: " ")),
         ("symbols", Array(repeating: "50% off @ AT&T", count: 20).joined(separator: " ")),
         ("another script", Array(repeating: "Привет мир как дела", count: 20).joined(separator: " ")),
+        ("Ethiopic", Array(repeating: "አማርኛ ቋንቋ", count: 20).joined(separator: " ")),
         ("snoring", RunOn.snoring),
         ("hmm shhh", Array(repeating: "hmm shhh brrr pfff grrr", count: 12).joined(separator: " ")),
         ("initialisms", Array(repeating: "FBI CIA NSA DEA ATF IRS EPA FDA CDC NIH", count: 6).joined(separator: " ")),
@@ -309,16 +310,19 @@ import TranslatorCore
             #expect(SherpaKokoroVoice.baseWeight(of: character) == 1, "\(character.unicodeScalars.map(\.value))")
         }
         // Measured in the token log of the five voices: Devanagari costs up to 3 tokens a
-        // character, a digit up to 12.4, a symbol or a letter of another script up to 24, and
-        // an emoji up to 62. Each weighs at least that.
+        // character, a digit up to 12.4, a symbol up to 20, a letter of another script up to
+        // 36 (Ethiopic) and an emoji up to 62. Each weighs at least that.
         for letter: Character in ["क", "ह", "अ", "को", "है"] {
             #expect(SherpaKokoroVoice.baseWeight(of: letter) == 3, "\(letter.unicodeScalars.map(\.value))")
         }
         for digit in "0123456789७" {
             #expect(SherpaKokoroVoice.baseWeight(of: digit) >= 13, "\(digit)")
         }
-        for spelledOut: Character in ["Я", "Ω", "ש", "م", "あ", "한", "ก", "%", "@", "&", "+", "$", "€", "©", "™", "→", "±", "/"] {
-            #expect(SherpaKokoroVoice.baseWeight(of: spelledOut) >= 24, "\(spelledOut.unicodeScalars.map(\.value))")
+        for letter: Character in ["Я", "Ω", "ש", "م", "あ", "한", "ก", "አ", "ⴰ"] {
+            #expect(SherpaKokoroVoice.baseWeight(of: letter) >= 36, "\(letter.unicodeScalars.map(\.value))")
+        }
+        for symbol: Character in ["%", "@", "&", "+", "$", "€", "©", "™", "→", "±", "/"] {
+            #expect(SherpaKokoroVoice.baseWeight(of: symbol) >= 20, "\(symbol.unicodeScalars.map(\.value))")
         }
         let emoji: [Character] = [
             "\u{1F642}", "\u{1F60D}", "\u{2705}", "\u{2B50}", "\u{1F1FA}\u{1F1F8}", "\u{1F44D}\u{1F3FD}",
@@ -329,7 +333,7 @@ import TranslatorCore
         }
     }
 
-    /// The voice spells out a letter of a script it doesn't speak, up to 24 tokens each.
+    /// The voice spells out a letter of a script it doesn't speak, up to 36 tokens each.
     @Test func lettersOfAnotherScriptSplitSmall() {
         let letters = String(repeating: "я", count: 100)
         let perPiece = Self.limit / SherpaKokoroVoice.otherWeight
