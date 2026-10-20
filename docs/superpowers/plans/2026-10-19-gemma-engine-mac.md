@@ -21,6 +21,14 @@
 
 **Prerequisite:** all of `docs/superpowers/plans/2026-10-18-translator-core.md` (Tasks 1–10). This plan needs its `Protocols.swift` (`TranslationModel`, `SpeechSynthesizer`), `TranslationPipeline`, `WAVEncoder` and `PromptBuilder(preserveNumbers:)`.
 
+**Status:** Done. All 8 tasks have landed (Task 2 on the core branch; Task 8 commits nothing), and review follow-ups changed their code afterwards:
+- 499d491 and f00fd59, where `WAVDecoder` rejects unusable sample rates and tests pin its edge cases;
+- 8591507, 923bd29 and 53cd9ba, where `ConversationLease` waits even in a cancelled task, frees the conversation outside its lock, and sends a cancel again when LiteRT-LM loses one (`LiteRTGemmaModel` calls it on every chunk);
+- eef5191 (from the Kokoro plan), 0024cb7, cb3d380, 9207948, d139f29, d7d8b0c, a4d5513 and 35ce8b5, where `evaluate` times out, reports only outcomes it saw, scores numbers apart from words and times speech;
+- 14253c5 and de916e5, where `engine-eval` checks its inputs before loading, warms up, and times the voice's start-up apart from the model's.
+
+The repo, not the code blocks below, is the reference for every file. Don't re-run a task: its "Create" steps would undo those follow-ups. The test counts under "Done when" are the plan's; the suites have grown since.
+
 ---
 
 ## Ground rules
