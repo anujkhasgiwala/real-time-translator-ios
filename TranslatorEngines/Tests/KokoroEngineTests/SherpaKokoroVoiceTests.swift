@@ -431,7 +431,7 @@ import TranslatorCore
 @Suite(.serialized, .timeLimit(.minutes(1)), .enabled(if: RealKokoro.directory != nil, "set KOKORO_DIR to the Kokoro files"))
 struct SherpaKokoroVoiceTests {
     @Test func speaksEveryLanguage() async throws {
-        let voice = try RealKokoro.load()
+        let voice = try RealKokoro.shared()
         let sentences: [(Language, String)] = [
             (.english, "Can you help me find my hotel?"),
             (.spanish, "¿Me puedes ayudar a encontrar mi hotel?"),
@@ -470,7 +470,7 @@ struct SherpaKokoroVoiceTests {
     /// exact, though: two identical calls differ by around a hundred samples. So the test
     /// asks for a real gap, and this pair is about 6,000 samples apart.
     @Test func theEspeakLanguageReachesSherpa() async throws {
-        let voice = try RealKokoro.load()
+        let voice = try RealKokoro.shared()
         let text = "¿Me puedes ayudar a encontrar mi hotel?"
         let spanish = try await voice.synthesize(text, voice: .init(language: "es", speaker: 28))
         let english = try await voice.synthesize(text, voice: .init(language: "en-us", speaker: 28))
@@ -481,7 +481,7 @@ struct SherpaKokoroVoiceTests {
     /// happened! 510 vs 510" and exited. If this test dies instead of failing, that's back.
     @Test func aRunOnSentenceIsSpokenNotFatal() async throws {
         #expect(RunOn.spanish.count == 465)
-        let voice = try RealKokoro.load()
+        let voice = try RealKokoro.shared()
         let audio = try await voice.synthesize(RunOn.spanish, language: .spanish)
         #expect(audio.sampleRate == 24_000)
         #expect(audio.durationSeconds > 15 && audio.durationSeconds < 40, "\(audio)")
@@ -491,22 +491,24 @@ struct SherpaKokoroVoiceTests {
     /// of 509 and a tail of one that sherpa-onnx merges back, which is one token too many.
     /// A limit that counted characters let them through whole.
     @Test func digitsThatLandOnTheMergeLimitAreSpokenNotFatal() async throws {
-        let voice = try RealKokoro.load()
+        let voice = try RealKokoro.shared()
         let audio = try await voice.synthesize(RunOn.digitsAndAWord, language: .english)
         #expect(audio.sampleRate == 24_000)
         #expect(audio.durationSeconds > 15 && audio.durationSeconds < 40, "\(audio)")
     }
 
-    /// 100 digits are about 1,000 tokens and nearly a minute of speech, in a handful of pieces.
+    /// 40 digits are about 420 tokens and 20 seconds of speech, in four pieces. More digits
+    /// would only make this the longest test: 300 take 79 seconds.
     @Test func aLongDigitRunIsSpokenNotFatal() async throws {
-        let voice = try RealKokoro.load()
+        #expect(SherpaKokoroVoice.pieces(of: RunOn.digits).count >= 3)
+        let voice = try RealKokoro.shared()
         let audio = try await voice.synthesize(RunOn.digits, language: .english)
         #expect(audio.sampleRate == 24_000)
-        #expect(audio.durationSeconds > 30 && audio.durationSeconds < 90, "\(audio)")
+        #expect(audio.durationSeconds > 10 && audio.durationSeconds < 40, "\(audio)")
     }
 
     @Test func callsAtTheSameTimeBothFinish() async throws {
-        let voice = try RealKokoro.load()
+        let voice = try RealKokoro.shared()
         async let english = voice.synthesize("Hello there.", language: .english)
         async let spanish = voice.synthesize("Hola, ¿qué tal?", language: .spanish)
         let (first, second) = try await (english, spanish)
@@ -532,16 +534,27 @@ enum RunOn {
     /// turns into exactly 510 tokens.
     static let digitsAndAWord = "1234567890 1234567890 1234567890 1234567890 12345678 dolla"
 
-    /// 100 digits in groups of ten. Not a trap by itself, but a long run of numbers.
-    static let digits = Array(repeating: "1234567890", count: 10).joined(separator: " ")
+    /// 40 digits in groups of ten, which is four pieces. Not a trap by itself, but a run of
+    /// numbers long enough to need several.
+    static let digits = Array(repeating: "1234567890", count: 4).joined(separator: " ")
 }
 
 enum RealKokoro {
     static let directory: URL? = ProcessInfo.processInfo.environment["KOKORO_DIR"]
         .map { URL(fileURLWithPath: NSString(string: $0).expandingTildeInPath) }
 
+    /// A voice of its own, for the tests of `init`. Every voice loads its own copy of the
+    /// model, about 330 MB.
     static func load() throws -> SherpaKokoroVoice {
         let directory = try #require(directory)
         return try SherpaKokoroVoice(modelDirectory: directory, espeakData: directory.appendingPathComponent("espeak-ng-data"))
     }
+
+    /// The one voice that the tests share when all they need is a voice that works. The app
+    /// makes one and shares it too.
+    static func shared() throws -> SherpaKokoroVoice {
+        try sharedVoice.get()
+    }
+
+    private static let sharedVoice = Result { try load() }
 }
