@@ -110,6 +110,16 @@ import TranslatorCore
         garbled.detail = "hmm \"what\""
         #expect(garbled.line.hasSuffix("  \"hmm \\\"what\\\"\""), "\(garbled.line)")
     }
+
+    @Test func aTranscribedLineSaysWhatWentWrongWithItsSpeech() {
+        var spoken = FixtureResult(id: "en-01", language: "English", target: "Spanish", said: "Nice to meet you.", status: .ok)
+        spoken.heard = "Nice to meet you"
+        spoken.translation = "Mucho gusto. Encantado."
+        #expect(spoken.line.hasSuffix("→ \"Mucho gusto. Encantado.\""))
+        spoken.skippedSentences = 1
+        spoken.detail = "speech timed out after 0.5 s"
+        #expect(spoken.line.hasSuffix("→ \"Mucho gusto. Encantado.\"  (1 sentence skipped, speech timed out after 0.5 s)"), "\(spoken.line)")
+    }
 }
 
 @Suite struct RunRecordTests {
@@ -169,7 +179,34 @@ import TranslatorCore
         #expect(withSpeech[1].contains("1.80 s") && withSpeech[1].contains("0.45"))
 
         spoken.firstAudioSeconds = nil
+        spoken.synthesisSeconds = nil
+        spoken.audioSeconds = nil
         #expect(!summary(of: [spoken])[0].contains("first audio"))
+    }
+
+    @Test func aVoiceThatFailedEverySentenceStillShowsAndNeedsALook() {
+        var unspoken = FixtureResult(id: "en-01", language: "English", target: "Spanish", said: "Nice to meet you.", status: .ok)
+        unspoken.heard = "Nice to meet you"
+        unspoken.translation = "Mucho gusto. Encantado."
+        unspoken.modelSeconds = 1
+        unspoken.skippedSentences = 2
+        let lines = summary(of: [unspoken])
+        #expect(lines[0].contains("first audio") && lines[0].contains("speech RTF"), "\(lines[0])")
+        let problems = lines.drop { $0 != "Needs a look" }
+        #expect(problems.contains { $0.contains("en-01") && $0.hasSuffix("  (2 sentences skipped)") }, "\(lines)")
+    }
+
+    @Test func aSpeechTimeoutNeedsALook() {
+        var timedOut = FixtureResult(id: "en-08", language: "English", target: "Italian", said: "The train leaves at 7:45.", status: .ok)
+        timedOut.heard = "The train leaves at 7:45"
+        timedOut.translation = "Il treno parte. Alle 7:45."
+        timedOut.modelSeconds = 1
+        timedOut.firstAudioSeconds = 1.5
+        timedOut.synthesisSeconds = [0.4]
+        timedOut.audioSeconds = 1
+        timedOut.detail = "speech timed out after 60 s"
+        let problems = summary(of: [timedOut]).drop { $0 != "Needs a look" }
+        #expect(problems.contains { $0.hasSuffix("→ \"Il treno parte. Alle 7:45.\"  (speech timed out after 60 s)") }, "\(problems)")
     }
 }
 

@@ -32,7 +32,8 @@ public struct FixtureResult: Codable, Equatable, Sendable {
     public var audioSeconds: Double?
     /// Sentences the voice failed on.
     public var skippedSentences: Int?
-    /// The unparsed answer, or the model's error message.
+    /// The unparsed answer, or the model's error message. For a transcribed phrase, what
+    /// went wrong with its speech, such as a timeout.
     public var detail: String?
 
     public init(_ fixture: Fixture, status: Status) {
@@ -49,12 +50,34 @@ public struct FixtureResult: Codable, Equatable, Sendable {
 
     public var hasTranscript: Bool { status == .ok || status == .invalid }
 
+    /// Whether a voice ran for this phrase, even one that failed on every sentence.
+    var hasSpeech: Bool {
+        firstAudioSeconds != nil || synthesisSeconds != nil || audioSeconds != nil || skippedSentences != nil
+    }
+
+    /// What went wrong with a transcribed phrase's speech: sentences the voice skipped,
+    /// and the detail, such as a speech timeout. Nil when nothing did.
+    var speechTrouble: String? {
+        guard hasTranscript else { return nil }
+        var troubles: [String] = []
+        if let skipped = skippedSentences, skipped > 0 {
+            troubles.append(skipped == 1 ? "1 sentence skipped" : "\(skipped) sentences skipped")
+        }
+        if let detail {
+            troubles.append(detail)
+        }
+        return troubles.isEmpty ? nil : troubles.joined(separator: ", ")
+    }
+
     /// The progress line printed as each fixture finishes.
     public var line: String {
         let time = modelSeconds.map { String(format: "%5.2f s", $0) } ?? "       "
-        let outcome = hasTranscript
+        var outcome = hasTranscript
             ? "\"\(heard ?? "")\" → \"\(translation ?? "")\""
             : detail.map(\.debugDescription) ?? ""
+        if let speechTrouble {
+            outcome += "  (\(speechTrouble))"
+        }
         var line = "\(id)  \(left(status.rawValue, 14))  \(time)  \(outcome)"
         // A no-speech line has nothing after its padding.
         while line.hasSuffix(" ") {
@@ -153,14 +176,14 @@ public struct RunEnvironment: Sendable, Equatable {
     }
 }
 
-/// The end-of-run report: a per-language table, every number phrase, and anything
-/// that didn't come back as a valid translation.
+/// The end-of-run report: a per-language table, every number phrase, and anything that
+/// needs a look: no valid translation, or speech that went wrong.
 public func summary(of results: [FixtureResult]) -> [String] {
     var languages: [String] = []
     for result in results where !languages.contains(result.language) {
         languages.append(result.language)
     }
-    let withSpeech = results.contains { $0.firstAudioSeconds != nil }
+    let withSpeech = results.contains(where: \.hasSpeech)
     var header = "\(left("language", 9))  \(right("parsed", 6))  \(right("valid", 6))  \(right("similarity", 10))  "
         + "\(right("numbers", 7))  \(right("first token", 11))  \(right("model", 7))"
     if withSpeech {
@@ -202,7 +225,7 @@ public func summary(of results: [FixtureResult]) -> [String] {
         }
     }
 
-    let problems = results.filter { $0.status != .ok }
+    let problems = results.filter { $0.status != .ok || $0.speechTrouble != nil }
     if !problems.isEmpty {
         lines.append("")
         lines.append("Needs a look")
