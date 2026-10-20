@@ -7,7 +7,7 @@ import Testing
     let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent("ModelStoreTests-\(UUID().uuidString)")
 
-    func makeStore(availableSpace: Int64 = .max) -> ModelStore {
+    func makeStore(availableSpace: Int64? = .max) -> ModelStore {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubServer.self]
         return ModelStore(directory: directory, configuration: configuration, availableSpace: { _ in availableSpace })
@@ -75,12 +75,179 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: store.location(of: file, in: pack).path))
     }
 
-    @Test func aFileOfTheWrongSizeIsRejected() async throws {
+    @Test func aShortResponseKeepsThePartAndTheRetryResumesFromIt() async throws {
         let (file, body) = StubServer.file("model.bin")
-        StubServer.serve(file.url, body: body.prefix(1_000))
-        await #expect(throws: ModelStoreError.wrongSize(file: "model.bin", expected: file.size, actual: 1_000)) {
-            try await makeStore().download(ModelPack(id: "test", files: [file]))
+        StubServer.serve(file.url, body: body.prefix(100_000))  // ends cleanly, but early
+        let pack = ModelPack(id: "test", files: [file])
+        let store = makeStore()
+
+        await #expect(throws: ModelStoreError.wrongSize(file: "model.bin", expected: file.size, actual: 100_000)) {
+            try await store.download(pack)
         }
+        #expect(size(of: part(of: file, in: pack)) == 100_000)
+        #expect(!FileManager.default.fileExists(atPath: store.location(of: file, in: pack).path))
+
+        StubServer.serve(file.url, body: body)
+        try await store.download(pack)
+        #expect(StubServer.requests(for: file.url).map { $0.value(forHTTPHeaderField: "Range") } == [nil, "bytes=100000-"])
+        #expect(await store.isReady(pack))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aResponseLongerThanTheFileIsStoppedAndDiscarded() async throws {
+        let paused = Latch()
+        defer { paused.open() }
+        let (file, body) = StubServer.file("model.bin")
+        // Pauses only after more than the file: the download must stop by itself.
+        StubServer.serve(file.url, .init(body: body + Data(count: 500_000), pauseAfter: body.count + 100_000, resume: paused))
+        let pack = ModelPack(id: "test", files: [file])
+        let store = makeStore()
+
+        let error = await #expect(throws: ModelStoreError.self) { try await store.download(pack) }
+        guard case let .wrongSize(name, expected, actual) = error else {
+            Issue.record("expected wrongSize, got \(String(describing: error))")
+            return
+        }
+        #expect(name == "model.bin" && expected == file.size && actual > file.size)
+        #expect(!FileManager.default.fileExists(atPath: part(of: file, in: pack).path))
+        #expect(await !store.isReady(pack))
+    }
+
+    @Test func aCompleteFileWithoutAMarkerIsVerifiedNotDownloadedAgain() async throws {
+        let (file, body) = StubServer.file("model.bin")
+        let pack = ModelPack(id: "test", files: [file])
+        let store = makeStore(availableSpace: 0)  // nothing to download, so no room needed
+        try write(body, to: store.location(of: file, in: pack))  // as a kill during hashing leaves it
+
+        try await store.download(pack)
+
+        #expect(StubServer.requests(for: file.url).isEmpty)
+        #expect(await store.isReady(pack))
+    }
+
+    @Test func aCompleteFileWithoutAMarkerThatFailsItsHashIsDownloadedAgain() async throws {
+        let (file, body) = StubServer.file("model.bin")
+        let pack = ModelPack(id: "test", files: [file])
+        let store = makeStore()
+        try write(Data(repeating: 1, count: body.count), to: store.location(of: file, in: pack))
+
+        try await store.download(pack)
+
+        #expect(StubServer.requests(for: file.url).count == 1)
+        #expect(try Data(contentsOf: store.location(of: file, in: pack)) == body)
+        #expect(await store.isReady(pack))
+    }
+
+    @Test func aStaleMarkerWithADifferentFileIsNotTrusted() async throws {
+        let (file, body) = StubServer.file("model.bin")
+        let pack = ModelPack(id: "test", files: [file])
+        let store = makeStore()
+        try await store.download(pack)
+        let location = store.location(of: file, in: pack)
+        try write(body.prefix(1_000), to: location)  // a different file, under the old marker
+        StubServer.serve(file.url, body: Data(repeating: 2, count: body.count))  // right size, wrong bytes
+
+        await #expect(throws: ModelStoreError.wrongHash(file: "model.bin")) { try await store.download(pack) }
+
+        // The marker went when the fetch started, so it vouches for nothing that comes later.
+        #expect(!FileManager.default.fileExists(atPath: location.appendingPathExtension("sha256").path))
+        try write(Data(repeating: 2, count: body.count), to: location)
+        #expect(await !store.isReady(pack))
+    }
+
+    @Test func aMarkerNextToAFileWhoseSizeChangedIsNotTrusted() async throws {
+        let (file, body) = StubServer.file("model.bin")
+        let pack = ModelPack(id: "test", files: [file])
+        let store = makeStore()
+        try await store.download(pack)
+        try write(body.prefix(1_000), to: store.location(of: file, in: pack))
+
+        #expect(await !store.isReady(pack))
+        try await store.download(pack)
+        #expect(try Data(contentsOf: store.location(of: file, in: pack)) == body)
+        #expect(await store.isReady(pack))
+    }
+
+    /// A server that sends some other part of the file than was asked for, or the
+    /// size of some other file, can't be trusted to continue the partial one.
+    @Test(arguments: [StubServer.Behavior(body: Data(), rangeStart: 50_000), .init(body: Data(), reportedTotal: 999_999)])
+    func aRangeResponseThatDoesNotContinueThePartStartsOver(misreported: StubServer.Behavior) async throws {
+        let (file, body) = StubServer.file("model.bin")
+        var behavior = misreported
+        behavior.body = body
+        StubServer.serve(file.url, behavior)
+        let pack = ModelPack(id: "test", files: [file])
+        try write(body.prefix(100_000), to: part(of: file, in: pack))
+        let store = makeStore()
+
+        try await store.download(pack)
+
+        #expect(StubServer.requests(for: file.url).map { $0.value(forHTTPHeaderField: "Range") } == ["bytes=100000-", nil])
+        #expect(try Data(contentsOf: store.location(of: file, in: pack)) == body)
+    }
+
+    @Test func aPartAsBigAsTheFileIsVerifiedWithoutARequest() async throws {
+        let (file, body) = StubServer.file("model.bin")
+        let pack = ModelPack(id: "test", files: [file])
+        try write(body, to: part(of: file, in: pack))
+        let store = makeStore(availableSpace: 0)
+
+        try await store.download(pack)
+
+        #expect(StubServer.requests(for: file.url).isEmpty)
+        #expect(await store.isReady(pack))
+    }
+
+    @Test func aPartBiggerThanTheFileIsDiscardedAndGetsNoSpaceCredit() async throws {
+        let (file, body) = StubServer.file("model.bin")
+        let pack = ModelPack(id: "test", files: [file])
+        try write(body + Data(count: 1_000), to: part(of: file, in: pack))
+        let needed = file.size + ModelStore.spaceMargin
+
+        await #expect(throws: ModelStoreError.notEnoughSpace(needed: needed, available: needed - 1)) {
+            try await makeStore(availableSpace: needed - 1).download(pack)
+        }
+        let store = makeStore(availableSpace: needed)
+        try await store.download(pack)
+        #expect(StubServer.requests(for: file.url).map { $0.value(forHTTPHeaderField: "Range") } == [nil])
+        #expect(await store.isReady(pack))
+    }
+
+    @Test func theSpaceCheckCreditsPartialBytes() async throws {
+        let (file, body) = StubServer.file("model.bin")
+        let pack = ModelPack(id: "test", files: [file])
+        try write(body.prefix(100_000), to: part(of: file, in: pack))
+        let needed = file.size - 100_000 + ModelStore.spaceMargin
+
+        await #expect(throws: ModelStoreError.notEnoughSpace(needed: needed, available: needed - 1)) {
+            try await makeStore(availableSpace: needed - 1).download(pack)
+        }
+        let store = makeStore(availableSpace: needed)
+        try await store.download(pack)
+        #expect(await store.isReady(pack))
+    }
+
+    @Test func unknownFreeSpaceSkipsTheCheck() async throws {
+        let (file, _) = StubServer.file("model.bin")
+        let pack = ModelPack(id: "test", files: [file])
+        let store = makeStore(availableSpace: nil)
+        try await store.download(pack)
+        #expect(await store.isReady(pack))
+    }
+
+    @Test func theVolumeReportsItsFreeSpace() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        #expect(try ModelStore.volumeAvailableSpace(directory).map { $0 > 0 } == true)
+    }
+
+    @Test(arguments: [
+        ("bytes 0-9/10", ContentRange(start: 0, end: 9, total: 10)),
+        ("bytes 100000-299999/300000", ContentRange(start: 100_000, end: 299_999, total: 300_000)),
+        ("bytes 5-9/*", nil), ("bytes */10", nil), ("bytes 9-5/10", nil), ("bytes 9-10/10", nil),
+        ("items 0-9/10", nil), ("bytes 0-9", nil), ("", nil),
+    ])
+    func contentRangeHeadersAreParsed(header: String, range: ContentRange?) {
+        #expect(ContentRange(header) == range)
     }
 
     @Test func anErrorStatusIsReported() async throws {
@@ -285,7 +452,7 @@ import Testing
         for _ in 0..<20 {
             let request = Task {
                 withUnsafeCurrentTask { $0?.cancel() }
-                try await FileDownload.run(from: file.url, appendingTo: part, offset: 0, session: session) { _ in }
+                try await FileDownload.run(from: file.url, appendingTo: part, offset: 0, expectedSize: file.size, session: session) { _ in }
             }
             await #expect(throws: CancellationError.self) { try await request.value }
         }
@@ -300,7 +467,7 @@ import Testing
         let session = stubSession()
 
         let request = Task {
-            try await FileDownload.run(from: file.url, appendingTo: part, offset: 0, session: session) { _ in }
+            try await FileDownload.run(from: file.url, appendingTo: part, offset: 0, expectedSize: file.size, session: session) { _ in }
         }
         try await eventually { size(of: part) == 100_000 }
         request.cancel()
@@ -406,6 +573,10 @@ final class StubServer: URLProtocol, @unchecked Sendable {
         /// Sends this many bytes, then waits for `resume` to open before going on.
         var pauseAfter: Int?
         var resume: Latch?
+        /// Answers every range request from this offset, whatever was asked for.
+        var rangeStart: Int?
+        /// The total its Content-Range headers give, instead of the body's size.
+        var reportedTotal: Int?
     }
 
     private static let lock = NSLock()
@@ -425,7 +596,8 @@ final class StubServer: URLProtocol, @unchecked Sendable {
         pauseAfter: Int? = nil,
         until resume: Latch? = nil
     ) -> (ModelFile, Data) {
-        let body = Data((0..<bytes).map { _ in UInt8.random(in: 0...255) })
+        var body = Data(count: bytes)
+        body.withUnsafeMutableBytes { arc4random_buf($0.baseAddress, bytes) }
         let url = URL(string: "https://stub.test/\(UUID().uuidString)/\(name)")!
         let behavior = Behavior(
             body: body, honorsRange: honorsRange, failAfter: failAfter, status: status, pauseAfter: pauseAfter, resume: resume
@@ -436,7 +608,11 @@ final class StubServer: URLProtocol, @unchecked Sendable {
     }
 
     static func serve(_ url: URL, body: Data) {
-        lock.withLock { behaviors[url] = Behavior(body: body) }
+        serve(url, Behavior(body: body))
+    }
+
+    static func serve(_ url: URL, _ behavior: Behavior) {
+        lock.withLock { behaviors[url] = behavior }
     }
 
     static func requests(for url: URL) -> [URLRequest] {
@@ -461,10 +637,14 @@ final class StubServer: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.fileDoesNotExist))
             return
         }
-        let start = behavior.honorsRange ? request.value(forHTTPHeaderField: "Range").flatMap(Self.rangeStart) : nil
+        let asked = behavior.honorsRange ? request.value(forHTTPHeaderField: "Range").flatMap(Self.rangeStart) : nil
+        let start = asked.map { behavior.rangeStart ?? $0 }
         let body = start.map { behavior.body.subdata(in: $0..<behavior.body.count) } ?? behavior.body
         let status = behavior.status ?? (start == nil ? 200 : 206)
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
+        let headers = start.map {
+            ["Content-Range": "bytes \($0)-\(behavior.body.count - 1)/\(behavior.reportedTotal ?? behavior.body.count)"]
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         guard behavior.status.map({ $0 < 400 }) ?? true else {
             client?.urlProtocolDidFinishLoading(self)

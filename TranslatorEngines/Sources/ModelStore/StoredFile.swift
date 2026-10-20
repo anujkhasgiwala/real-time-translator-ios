@@ -4,6 +4,9 @@ import Foundation
 /// One of a pack's files on disk, in the pack's folder: "<name>" once it's
 /// downloaded, "<name>.part" while it downloads, and "<name>.sha256", the marker
 /// that records a passed hash check.
+///
+/// A file only takes its place at "<name>" once its hash has passed, so a kill at
+/// any point leaves either a ".part" to resume or a complete file to hash again.
 struct StoredFile: Sendable {
     let file: ModelFile
     /// Where the finished file lives.
@@ -20,44 +23,93 @@ struct StoredFile: Sendable {
 
     var partialSize: Int64 { Self.size(of: part) ?? 0 }
 
-    /// Brings the file to verified, unless it already is: fetches what's missing,
-    /// then checks it. The store runs this off its actor, since hashing gigabytes
-    /// takes seconds.
+    /// The bytes already on disk that won't be downloaded again: all of a complete
+    /// file that's only missing its marker, or a ".part" no bigger than the file.
+    var bytesOnDisk: Int64 {
+        if Self.size(of: url) == file.size { return file.size }
+        let partial = partialSize
+        return partial <= file.size ? partial : 0
+    }
+
+    /// Brings the file to verified, unless it already is. The store runs this off
+    /// its actor, since hashing gigabytes takes seconds.
     func obtain(session: URLSession, progress: @escaping @Sendable (Int64) -> Void) async throws {
         try Task.checkCancellation()
         guard !isVerified else { return }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // A marker left from an earlier copy mustn't vouch for whatever comes next.
+        try Self.removeIfPresent(marker)
+        if try keepCompleteFile() { return }
         try await fetch(session: session, progress: progress)
-        try verify()
+        try moveIntoPlaceIfItsHashPasses()
     }
 
+    /// A complete file without a marker, as a kill during hashing leaves it, is
+    /// hashed rather than downloaded again. Says whether it passed. Any other file
+    /// in its place is deleted.
+    private func keepCompleteFile() throws -> Bool {
+        guard let size = Self.size(of: url) else { return false }
+        if size == file.size, try Self.sha256(of: url) == file.sha256 {
+            try writeMarker()
+            try Self.removeIfPresent(part)
+            return true
+        }
+        try FileManager.default.removeItem(at: url)
+        return false
+    }
+
+    /// Downloads into ".part", resuming what's there, and checks it came out the
+    /// pinned size. A short part is kept, to resume later; a long one is deleted.
     private func fetch(session: URLSession, progress: @escaping @Sendable (Int64) -> Void) async throws {
         var offset = partialSize
-        if offset > file.size {
+        if offset > file.size {  // can't be the start of this file
             try FileManager.default.removeItem(at: part)
             offset = 0
         }
         if offset < file.size {
-            try await FileDownload.run(from: file.url, appendingTo: part, offset: offset, session: session, progress: progress)
+            do {
+                try await download(from: offset, session: session, progress: progress)
+            } catch is FileDownload.MismatchedRange {
+                // The server sent another part of the file, or of another file.
+                try FileManager.default.removeItem(at: part)
+                try await download(from: 0, session: session, progress: progress)
+            }
         }
+        let onDisk = partialSize
+        if onDisk > file.size {
+            try FileManager.default.removeItem(at: part)
+        }
+        guard onDisk == file.size else {
+            throw ModelStoreError.wrongSize(file: file.name, expected: file.size, actual: onDisk)
+        }
+    }
+
+    private func download(from offset: Int64, session: URLSession, progress: @escaping @Sendable (Int64) -> Void) async throws {
+        try await FileDownload.run(
+            from: file.url, appendingTo: part, offset: offset, expectedSize: file.size, session: session, progress: progress
+        )
+    }
+
+    /// Hashes ".part" before it takes the file's place, then writes the marker. A
+    /// part that fails is deleted, so the next attempt starts clean.
+    private func moveIntoPlaceIfItsHashPasses() throws {
+        guard try Self.sha256(of: part) == file.sha256 else {
+            try FileManager.default.removeItem(at: part)
+            throw ModelStoreError.wrongHash(file: file.name)
+        }
+        try Self.removeIfPresent(url)
+        try FileManager.default.moveItem(at: part, to: url)
+        try writeMarker()
+    }
+
+    private func writeMarker() throws {
+        try Data(file.sha256.utf8).write(to: marker, options: .atomic)
+    }
+
+    private static func removeIfPresent(_ url: URL) throws {
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)
         }
-        try FileManager.default.moveItem(at: part, to: url)
-    }
-
-    /// Checks size and hash. A file that fails is deleted, so the next attempt starts clean.
-    private func verify() throws {
-        let size = Self.size(of: url) ?? 0
-        guard size == file.size else {
-            try? FileManager.default.removeItem(at: url)
-            throw ModelStoreError.wrongSize(file: file.name, expected: file.size, actual: size)
-        }
-        guard try Self.sha256(of: url) == file.sha256 else {
-            try? FileManager.default.removeItem(at: url)
-            throw ModelStoreError.wrongHash(file: file.name)
-        }
-        try Data(file.sha256.utf8).write(to: marker, options: .atomic)
     }
 
     /// Nil when there's no file.

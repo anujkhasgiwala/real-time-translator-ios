@@ -25,7 +25,7 @@ import Foundation
 public actor ModelStore {
     public nonisolated let directory: URL
     private let session: URLSession
-    private let availableSpace: @Sendable (URL) throws -> Int64
+    private let availableSpace: @Sendable (URL) throws -> Int64?
 
     /// Transfers in flight, by the file's location.
     private var transfers: [URL: Transfer] = [:]
@@ -38,10 +38,12 @@ public actor ModelStore {
     /// Kept free on top of the download itself.
     public static let spaceMargin: Int64 = 256 * 1024 * 1024
 
+    /// - Parameter availableSpace: the free space on the volume holding a URL, or
+    ///   nil when it's unknown, which skips the space check.
     public init(
         directory: URL,
         configuration: URLSessionConfiguration = .default,
-        availableSpace: @escaping @Sendable (URL) throws -> Int64 = ModelStore.volumeAvailableSpace
+        availableSpace: @escaping @Sendable (URL) throws -> Int64? = ModelStore.volumeAvailableSpace
     ) {
         self.directory = directory
         self.session = URLSession(configuration: configuration)
@@ -84,11 +86,7 @@ public actor ModelStore {
         try FileManager.default.createDirectory(at: folder(for: pack), withIntermediateDirectories: true)
         let files = storedFiles(of: pack)
         let pending = files.filter { !$0.isVerified }
-        let needed = pending.reduce(0) { $0 + $1.file.size - min($1.partialSize, $1.file.size) }
-        let available = try availableSpace(directory)
-        guard needed + Self.spaceMargin <= available else {
-            throw ModelStoreError.notEnoughSpace(needed: needed + Self.spaceMargin, available: available)
-        }
+        try checkSpace(for: pending)
 
         var finished = files.filter(\.isVerified).reduce(0) { $0 + $1.file.size }
         for stored in pending {
@@ -114,10 +112,11 @@ public actor ModelStore {
         try await deletion.value
     }
 
-    /// The space left for important data on the volume holding `url`.
-    public static let volumeAvailableSpace: @Sendable (URL) throws -> Int64 = { url in
-        let values = try url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-        return values.volumeAvailableCapacityForImportantUsage ?? 0
+    /// The space left for important data on the volume holding `url`, or the plain
+    /// free space when the volume doesn't say. Nil when it says neither.
+    public static let volumeAvailableSpace: @Sendable (URL) throws -> Int64? = { url in
+        let values = try url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        return values.volumeAvailableCapacityForImportantUsage ?? values.volumeAvailableCapacity.map(Int64.init)
     }
 
     /// How many callers are waiting for the file's transfer, so tests can line them up.
@@ -210,6 +209,18 @@ public actor ModelStore {
         let folder = folder(for: pack)
         if FileManager.default.fileExists(atPath: folder.path) {
             try FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    /// Checks there's room for what the files still need, plus the margin. Bytes
+    /// already on disk count, except a ".part" bigger than its file, which is
+    /// downloaded again. Skipped when nothing needs downloading or the free space
+    /// is unknown.
+    private func checkSpace(for pending: [StoredFile]) throws {
+        let needed = pending.reduce(0) { $0 + $1.file.size - $1.bytesOnDisk }
+        guard needed > 0, let available = try availableSpace(directory) else { return }
+        guard needed + Self.spaceMargin <= available else {
+            throw ModelStoreError.notEnoughSpace(needed: needed + Self.spaceMargin, available: available)
         }
     }
 
