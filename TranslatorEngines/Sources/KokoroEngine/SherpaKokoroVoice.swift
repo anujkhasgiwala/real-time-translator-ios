@@ -10,6 +10,8 @@ public enum KokoroError: Error, Equatable {
     case wrongSize(String, expected: Int64, actual: Int64)
     /// sherpa-onnx couldn't create the engine.
     case engineFailed
+    /// `SherpaKokoroVoice.voices` has no voice for this language.
+    case noVoice(Language)
     /// Synthesis produced no audio.
     case noAudio
 }
@@ -24,8 +26,8 @@ public enum KokoroError: Error, Equatable {
 ///   on some of those instead of returning an error: a `model.onnx` that ONNX Runtime
 ///   can't parse (an uncaught `Ort::Exception`) and espeak-ng data that fails its version
 ///   check. A `voices.bin` of the wrong size ends it too, but the size check stops that
-///   one. A missing file is no threat to the process: sherpa-onnx reports it, and `init`
-///   throws `engineFailed`.
+///   one. A missing file is no threat to the process: `init` throws `missingFile`, and
+///   sherpa-onnx itself would only return no engine, which is `engineFailed`.
 /// - **One engine for all languages.** The engine is created with `lang: "en-us"`.
 ///   Each call picks its espeak-ng language and Kokoro speaker through `extra["lang"]`
 ///   and `sid`.
@@ -34,6 +36,9 @@ public enum KokoroError: Error, Equatable {
 ///   split and the audio joined. A normal sentence goes through whole, in one call.
 /// - **Synthesis runs on its own serial queue.** It's synchronous and takes about a
 ///   second per sentence, so it stays off the caller's executor, one sentence at a time.
+/// - **Create one voice and share it.** Every voice loads its own copy of the model, about
+///   330 MB. espeak-ng starts once per process, with the first voice's `espeakData` path,
+///   and the paths of later voices are ignored.
 public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
     public struct Voice: Sendable, Equatable {
         /// espeak-ng language. "en" would mean British English, and "fr-fr" gives no audio.
@@ -50,9 +55,18 @@ public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
         .italian: Voice(language: "it", speaker: 35),
     ]
 
+    /// The voice for `language`. A language that `voices` lacks gets `noVoice`, not
+    /// `noAudio`, so a missing voice can be told from a failed synthesis. The tests pass a
+    /// smaller table.
+    static func voice(for language: Language, in voices: [Language: Voice] = SherpaKokoroVoice.voices) throws -> Voice {
+        guard let voice = voices[language] else { throw KokoroError.noVoice(language) }
+        return voice
+    }
+
     /// Files espeak-ng can't start without.
     static let requiredEspeakFiles = ["phontab", "phonindex", "phondata", "intonations"]
 
+    // What makes `@unchecked Sendable` safe: after `init`, `tts` is only touched on `queue`.
     private let tts: SherpaOnnxOfflineTtsWrapper
     private let queue = DispatchQueue(label: "SherpaKokoroVoice", qos: .userInitiated)
 
@@ -60,17 +74,19 @@ public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
     ///   - modelDirectory: holds `ModelCatalog.kokoro`'s files (model.onnx, voices.bin,
     ///     tokens.txt), verified by `ModelStore`.
     ///   - espeakData: the espeak-ng-data folder, bundled with the app. Only the four
-    ///     files espeak-ng can't start without are looked for, by name.
+    ///     files espeak-ng can't start without are looked for, by name. Only the first
+    ///     voice's path counts: espeak-ng starts once per process.
     public init(modelDirectory: URL, espeakData: URL, threads: Int = 2) throws {
-        for file in ModelCatalog.kokoro.files {
-            let path = modelDirectory.appendingPathComponent(file.name).path
-            guard let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber else {
-                throw KokoroError.missingFile(file.name)
-            }
-            guard size.int64Value == file.size else {
-                throw KokoroError.wrongSize(file.name, expected: file.size, actual: size.int64Value)
-            }
+        // The engine loads the paths that passed the check, found by the catalog's file
+        // names, so what it loads is what was checked.
+        let paths = try Self.checkedPaths(of: ModelCatalog.kokoro.files, in: modelDirectory)
+        func path(_ name: String) throws -> String {
+            guard let path = paths[name] else { throw KokoroError.missingFile(name) }
+            return path
         }
+        let modelPath = try path("model.onnx")
+        let voicesPath = try path("voices.bin")
+        let tokensPath = try path("tokens.txt")
         for name in Self.requiredEspeakFiles
         where !FileManager.default.fileExists(atPath: espeakData.appendingPathComponent(name).path) {
             throw KokoroError.missingFile("espeak-ng-data/\(name)")
@@ -80,9 +96,9 @@ public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
         // autorelease pool drains, so the engine is created inside the same pool.
         let tts = autoreleasepool {
             let kokoro = sherpaOnnxOfflineTtsKokoroModelConfig(
-                model: modelDirectory.appendingPathComponent("model.onnx").path,
-                voices: modelDirectory.appendingPathComponent("voices.bin").path,
-                tokens: modelDirectory.appendingPathComponent("tokens.txt").path,
+                model: modelPath,
+                voices: voicesPath,
+                tokens: tokensPath,
                 dataDir: espeakData.path,
                 lang: "en-us"
             )
@@ -95,8 +111,33 @@ public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
         self.tts = tts
     }
 
+    /// Checks that each file exists at its pinned size and returns where each one is, by
+    /// name.
+    ///
+    /// Links are followed, as sherpa-onnx follows them: `attributesOfItem` would measure
+    /// the link itself, a few dozen bytes. A link to nowhere counts as a missing file.
+    private static func checkedPaths(of files: [ModelFile], in directory: URL) throws -> [String: String] {
+        var paths: [String: String] = [:]
+        for file in files {
+            let url = directory.appendingPathComponent(file.name).resolvingSymlinksInPath()
+            guard FileManager.default.fileExists(atPath: url.path),
+                  let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber
+            else { throw KokoroError.missingFile(file.name) }
+            guard size.int64Value == file.size else {
+                throw KokoroError.wrongSize(file.name, expected: file.size, actual: size.int64Value)
+            }
+            paths[file.name] = url.path
+        }
+        return paths
+    }
+
     public func synthesize(_ text: String, language: Language) async throws -> SynthesizedAudio {
-        guard let voice = Self.voices[language] else { throw KokoroError.noAudio }
+        try await synthesize(text, voice: Self.voice(for: language))
+    }
+
+    /// `synthesize(_:language:)` with the voice chosen by the caller. The tests use it to
+    /// speak one text with two espeak-ng languages.
+    func synthesize(_ text: String, voice: Voice) async throws -> SynthesizedAudio {
         let pieces = Self.pieces(of: text)
         return try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in

@@ -32,7 +32,7 @@
   - `GEMMA_MODEL` points at `gemma-4-E2B-it.litertlm`.
 - **sherpa-onnx traps this design handles:**
   - **Some bad files end the process.**
-    - In 1.13.8 a missing `model.onnx`, `voices.bin` or `tokens.txt`, or a missing espeak-ng folder, is harmless. sherpa-onnx returns no engine, and `SherpaKokoroVoice` reports `engineFailed`.
+    - In 1.13.8 a missing `model.onnx`, `voices.bin` or `tokens.txt`, or a missing espeak-ng folder, is harmless. sherpa-onnx returns no engine, which `SherpaKokoroVoice` would report as `engineFailed`. Its own check gets there first and throws `missingFile`.
     - The real killers are a `model.onnx` that ONNX Runtime can't parse (an uncaught `Ort::Exception`), a `voices.bin` of the wrong size, and espeak-ng data that fails its version check.
     - `SherpaKokoroVoice` checks that each file exists at its pinned size. That catches missing and truncated files only: a zero-filled `model.onnx` of exactly the right size passes and ends the process. So the model directory must be one that `ModelStore` has verified by size and SHA-256 (`isReady`).
   - **Run-on text ends the process.**

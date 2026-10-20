@@ -22,12 +22,20 @@ import TranslatorCore
     }
 
     /// A sparse file of the given size, so the real sizes cost no disk space.
-    func makeFile(_ name: String, size: Int64) throws {
-        let url = directory.appendingPathComponent(name)
+    @discardableResult
+    func makeFile(_ name: String, size: Int64, in folder: URL? = nil) throws -> URL {
+        let folder = folder ?? directory
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(name)
         FileManager.default.createFile(atPath: url.path, contents: nil)
         let handle = try FileHandle(forWritingTo: url)
         try handle.truncate(atOffset: UInt64(size))
         try handle.close()
+        return url
+    }
+
+    func makeLink(_ name: String, to target: URL) throws {
+        try FileManager.default.createSymbolicLink(at: directory.appendingPathComponent(name), withDestinationURL: target)
     }
 
     @Test func voicesMatchTheWebApp() {
@@ -38,6 +46,14 @@ import TranslatorCore
         #expect(voices[.french] == .init(language: "fr", speaker: 30))
         #expect(voices[.hindi] == .init(language: "hi", speaker: 31))
         #expect(voices[.italian] == .init(language: "it", speaker: 35))
+    }
+
+    @Test func aLanguageWithoutAVoiceIsNamed() throws {
+        let english = try #require(SherpaKokoroVoice.voices[.english])
+        #expect(try SherpaKokoroVoice.voice(for: .english, in: [.english: english]) == english)
+        #expect(throws: KokoroError.noVoice(.hindi)) {
+            try SherpaKokoroVoice.voice(for: .hindi, in: [.english: english])
+        }
     }
 
     @Test func aMissingModelFileIsReportedByName() {
@@ -60,6 +76,32 @@ import TranslatorCore
         }
         #expect(throws: KokoroError.missingFile("espeak-ng-data/phontab")) {
             try SherpaKokoroVoice(modelDirectory: directory, espeakData: directory.appendingPathComponent("espeak-ng-data"))
+        }
+    }
+
+    /// sherpa-onnx follows links, so the size check must too: `attributesOfItem` alone
+    /// measures the link itself, a few dozen bytes.
+    @Test func linkedFilesAreMeasuredWhereTheyPointTo() throws {
+        let elsewhere = directory.appendingPathComponent("elsewhere")
+        for file in ModelCatalog.kokoro.files {
+            try makeLink(file.name, to: makeFile(file.name, size: file.size, in: elsewhere))
+        }
+        #expect(throws: KokoroError.missingFile("espeak-ng-data/phontab")) {
+            try SherpaKokoroVoice(modelDirectory: directory, espeakData: directory.appendingPathComponent("espeak-ng-data"))
+        }
+    }
+
+    @Test func aLinkToAWrongSizedFileReportsThatFilesSize() throws {
+        try makeLink("model.onnx", to: makeFile("model.onnx", size: 1_000, in: directory.appendingPathComponent("elsewhere")))
+        #expect(throws: KokoroError.wrongSize("model.onnx", expected: 325_560_556, actual: 1_000)) {
+            try SherpaKokoroVoice(modelDirectory: directory, espeakData: directory)
+        }
+    }
+
+    @Test func aLinkToNowhereIsAMissingFile() throws {
+        try makeLink("model.onnx", to: directory.appendingPathComponent("nowhere"))
+        #expect(throws: KokoroError.missingFile("model.onnx")) {
+            try SherpaKokoroVoice(modelDirectory: directory, espeakData: directory)
         }
     }
 }
@@ -190,6 +232,37 @@ struct SherpaKokoroVoiceTests {
             #expect(audio.sampleRate == 24_000)
             #expect(audio.durationSeconds > 0.5 && audio.durationSeconds < 10, "\(language): \(audio.durationSeconds) s")
         }
+    }
+
+    /// The unit tests cover the size check on links. This loads the engine through them too.
+    @Test func aDirectoryOfLinksLoadsAndSpeaks() async throws {
+        let real = try #require(RealKokoro.directory)
+        let links = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SherpaKokoroVoiceTests-links-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: links) }
+        try FileManager.default.createDirectory(at: links, withIntermediateDirectories: true)
+        for file in ModelCatalog.kokoro.files {
+            try FileManager.default.createSymbolicLink(
+                at: links.appendingPathComponent(file.name),
+                withDestinationURL: real.appendingPathComponent(file.name)
+            )
+        }
+        let voice = try SherpaKokoroVoice(modelDirectory: links, espeakData: real.appendingPathComponent("espeak-ng-data"))
+        let audio = try await voice.synthesize("Hello there.", language: .english)
+        #expect(audio.sampleRate == 24_000)
+        #expect(audio.durationSeconds > 0.3, "\(audio)")
+    }
+
+    /// `extra["lang"]` picks the espeak-ng language of each call. Had it not reached
+    /// sherpa-onnx, both calls would use the engine's own "en-us". Kokoro's length isn't
+    /// exact, though: two identical calls differ by around a hundred samples. So the test
+    /// asks for a real gap, and this pair is about 6,000 samples apart.
+    @Test func theEspeakLanguageReachesSherpa() async throws {
+        let voice = try RealKokoro.load()
+        let text = "¿Me puedes ayudar a encontrar mi hotel?"
+        let spanish = try await voice.synthesize(text, voice: .init(language: "es", speaker: 28))
+        let english = try await voice.synthesize(text, voice: .init(language: "en-us", speaker: 28))
+        #expect(abs(spanish.samples.count - english.samples.count) > 2_000, "es: \(spanish), en-us: \(english)")
     }
 
     /// One call of this text ended the process: sherpa-onnx 1.13.8 logged "Bad things
