@@ -32,10 +32,11 @@ public enum KokoroError: Error, Equatable {
 ///   Each call picks its espeak-ng language and Kokoro speaker through `extra["lang"]`
 ///   and `sid`.
 /// - **Long text is spoken in pieces.** sherpa-onnx ends the process on a long run of
-///   words with no sentence punctuation, and on some runs of numbers, so text over
-///   `maxPieceWeight` is split and the audio joined. Characters are weighed by the tokens
-///   they can cost, so a digit counts for many letters. A normal sentence goes through
-///   whole, in one call.
+///   words with no sentence punctuation, and on some runs of numbers or of words that
+///   espeak-ng spells out, so text over `maxPieceWeight` is split and the audio joined.
+///   Characters are weighed by the tokens they can cost, so a digit counts for many
+///   letters, and so does a letter of "zzz". A normal sentence goes through whole, in
+///   one call.
 /// - **Synthesis runs on its own serial queue.** It's synchronous and takes about a
 ///   second per sentence, so it stays off the caller's executor, one sentence at a time.
 /// - **Create one voice and share it.** Every voice loads its own copy of the model, about
@@ -177,25 +178,67 @@ public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
     /// model takes (`style_dim=510,1,256`), and `OfflineTtsKokoroModel::Run` ends the
     /// process: `if (len >= dim0) SHERPA_ONNX_EXIT(-1)`, after it logs "Bad things
     /// happened! 510 vs 510". The pipeline already splits at sentence ends, so what gets
-    /// there is run-on text with no `.!?` for hundreds of characters, or numbers: in
-    /// English "1234567890 1234567890 1234567890 1234567890 12345678 dolla" is 510 tokens.
+    /// there is run-on text with no `.!?` for hundreds of characters, numbers, or words
+    /// that espeak-ng spells out: in English "1234567890 1234567890 1234567890 1234567890
+    /// 12345678 dolla" is 510 tokens.
     ///
     /// Only a piece of more than 509 tokens is chunked, so nothing can merge while every
     /// piece stays well under that. Tokens can't be counted before the call, so each
-    /// character is weighed by the tokens it can cost (`weight(of:)`), and 250 is about
+    /// character is weighed by the tokens it can cost (`weights(of:)`), and 250 is about
     /// half a chunk. Ordinary text of up to 250 characters goes through whole.
     static let maxPieceWeight = 250
 
     static let latinWeight = 1
+    static let spelledLetterWeight = 10
     static let devanagariWeight = 3
     static let digitWeight = 14
-    static let spelledOutWeight = 30
+    static let otherWeight = 30
     static let emojiWeight = 80
 
-    /// What a character counts for against `maxPieceWeight`: about the most phoneme tokens it
-    /// can cost, so a piece of at most 250 is at most about 250 tokens. Measured with the
-    /// token log of sherpa-onnx 1.13.8, in the five voices:
-    /// - **Latin letters, spaces and sentence punctuation: 1.** Ordinary text costs 0.9 to
+    /// What each of `characters` weighs against `maxPieceWeight`: about the most phoneme
+    /// tokens it can cost, so a piece of at most 250 is at most about 250 tokens. That's
+    /// `baseWeight(of:)`, except in a Latin word that espeak-ng spells out letter by letter,
+    /// where each letter weighs `spelledLetterWeight`.
+    ///
+    /// A Latin word is a run of Latin letters, digits and apostrophes. It's spelled out when
+    /// it has no vowel (`y` counts as one), is all capitals with at least two letters, or
+    /// has a digit in it. Accented vowels are vowels, so ordinary Spanish, French and
+    /// Italian text weighs what it did.
+    ///
+    /// In the five voices such a word costs up to 9.5 tokens a letter, which is "w" (7.6 to
+    /// 9.5, and about 11 for a "w " in Hindi). "x" and "z" cost 4 to 6, "hmm", "shhh" and
+    /// "brrr" 2.7 to 4.3, "www.wwf.org" up to 7.2 a character, and initialisms and Roman
+    /// numerals 2 to 4. One long word is safe, because espeak-ng stops at about 190 tokens.
+    /// Many short ones are not: "zzz" 32 times is 127 characters and, in Spanish, 511
+    /// tokens, which ended the process.
+    static func weights(of characters: [Character]) -> [Int] {
+        var result = characters.map(baseWeight(of:))
+        var start = 0
+        while start < characters.count {
+            guard isWordCharacter(characters[start]) else {
+                start += 1
+                continue
+            }
+            var end = start + 1
+            while end < characters.count, isWordCharacter(characters[end]) { end += 1 }
+            if isSpelledOut(characters[start..<end]) {
+                for index in start..<end where isLatinLetter(characters[index]) {
+                    result[index] = spelledLetterWeight
+                }
+            }
+            start = end
+        }
+        return result
+    }
+
+    /// The weight of `text`, which `pieces(of:limit:)` keeps under the limit.
+    static func weightedLength(of text: String) -> Int {
+        weights(of: Array(text)).reduce(0, +)
+    }
+
+    /// What a character weighs on its own. Measured with the token log of sherpa-onnx
+    /// 1.13.8, in the five voices:
+    /// - **Latin letters, spaces and sentence punctuation: 1.** Ordinary words cost 0.9 to
     ///   1.2 tokens a character.
     /// - **Devanagari: 3.** It costs 2.1 to 2.5 a character in a sentence and up to 3 in a
     ///   single word, in every voice.
@@ -204,39 +247,61 @@ public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
     /// - **Other symbols, and letters of other scripts: 30.** The voice spells them out, up
     ///   to 20 tokens for a symbol and up to 24 for a Thai letter.
     /// - **Emoji: 80.** An emoji is read as its name, up to 62 tokens: "😍" in Hindi.
-    ///
-    /// Not covered are initialisms that are spelled out letter by letter, such as "FBI",
-    /// which cost 3 to 4 tokens a letter. A sentence can hold a few, but a piece of nothing
-    /// else is over a chunk: 231 letters of them were 647 tokens.
-    static func weight(of character: Character) -> Int {
+    static func baseWeight(of character: Character) -> Int {
         guard let scalar = character.unicodeScalars.first else { return latinWeight }
         switch scalar.properties.generalCategory {
         case .decimalNumber:
             return digitWeight
         case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter:
             if isLatin(scalar) { return latinWeight }
-            return isDevanagari(scalar) ? devanagariWeight : spelledOutWeight
+            return isDevanagari(scalar) ? devanagariWeight : otherWeight
         case .spaceSeparator, .lineSeparator, .paragraphSeparator, .control, .format,
              .nonspacingMark, .spacingMark, .enclosingMark:
             return latinWeight
         case .dashPunctuation, .openPunctuation, .closePunctuation, .initialPunctuation, .finalPunctuation,
              .connectorPunctuation, .otherPunctuation:
-            return pauseMarks.contains(character) ? latinWeight : spelledOutWeight
+            return pauseMarks.contains(character) ? latinWeight : otherWeight
         default:
-            return scalar.properties.isEmojiPresentation ? emojiWeight : spelledOutWeight
+            return scalar.properties.isEmojiPresentation ? emojiWeight : otherWeight
         }
     }
 
-    /// The weight of `text`, which `pieces(of:limit:)` keeps under the limit.
-    static func weightedLength(of text: String) -> Int {
-        text.reduce(0) { $0 + weight(of: $1) }
+    /// Whether a word, a run of word characters, is one that espeak-ng spells out.
+    private static func isSpelledOut(_ word: ArraySlice<Character>) -> Bool {
+        let letters = word.filter(isLatinLetter)
+        guard !letters.isEmpty else { return false }
+        return word.contains(where: isDigit)
+            || !letters.contains(where: isVowel)
+            || (letters.count >= 2 && letters.allSatisfy(\.isUppercase))
     }
 
-    /// Letters of the Latin script: Basic Latin, Latin-1, Latin Extended-A and -B, and
-    /// Latin Extended Additional.
+    private static func isWordCharacter(_ character: Character) -> Bool {
+        isLatinLetter(character) || isDigit(character) || apostrophes.contains(character)
+    }
+
+    private static func isLatinLetter(_ character: Character) -> Bool {
+        character.isLetter && character.unicodeScalars.first.map(isLatin) == true
+    }
+
+    private static func isDigit(_ character: Character) -> Bool {
+        character.unicodeScalars.first?.properties.generalCategory == .decimalNumber
+    }
+
+    private static func isVowel(_ letter: Character) -> Bool {
+        let lowered = String(letter).lowercased()
+        if let first = lowered.first, vowels.contains(first) { return true }
+        // An accented vowel is a vowel, so look at the letter without its diacritics.
+        return lowered.folding(options: .diacriticInsensitive, locale: nil).first.map(vowels.contains) ?? false
+    }
+
+    private static let vowels: Set<Character> = ["a", "e", "i", "o", "u", "y", "æ", "œ", "ø", "ı"]
+    private static let apostrophes: Set<Character> = ["'", "’"]
+
+    /// Letters of the Latin script: Basic Latin, the ordinal indicators ª and º, Latin-1, Latin
+    /// Extended-A and -B, and Latin Extended Additional.
     private static func isLatin(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
-        case 0x41...0x5A, 0x61...0x7A, 0xC0...0x24F, 0x1E00...0x1EFF: true
+        case 0x41...0x5A, 0x61...0x7A, 0xAA, 0xBA, 0xC0...0x24F, 0x1E00...0x1EFF: true
         default: false
         }
     }
@@ -268,7 +333,7 @@ public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
         let characters = Array(text)
         // prefix[i] is the weight of the first i characters.
         var prefix = [0]
-        for character in characters { prefix.append(prefix[prefix.count - 1] + weight(of: character)) }
+        for weight in Self.weights(of: characters) { prefix.append(prefix[prefix.count - 1] + weight) }
         guard prefix[characters.count] > limit else { return [text] }
 
         var pieces: [String] = []

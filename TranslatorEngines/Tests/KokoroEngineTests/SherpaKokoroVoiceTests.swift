@@ -123,9 +123,14 @@ import TranslatorCore
         ("emoji", Array(repeating: "\u{1F642}", count: 30).joined(separator: " ")),
         ("symbols", Array(repeating: "50% off @ AT&T", count: 20).joined(separator: " ")),
         ("another script", Array(repeating: "Привет мир как дела", count: 20).joined(separator: " ")),
+        ("snoring", RunOn.snoring),
+        ("hmm shhh", Array(repeating: "hmm shhh brrr pfff grrr", count: 12).joined(separator: " ")),
+        ("initialisms", Array(repeating: "FBI CIA NSA DEA ATF IRS EPA FDA CDC NIH", count: 6).joined(separator: " ")),
+        ("urls", Array(repeating: "www.wwf.org", count: 20).joined(separator: " ")),
         ("padded", "   " + RunOn.spanish + "  \n "),
         ("digits without spaces", String(repeating: "1234567890", count: 20)),
         ("one long word", String(repeating: "x", count: 400)),
+        ("one long word with vowels", String(repeating: "ab", count: 200)),
         ("combining marks", String(repeating: "e\u{301}", count: 400)),
     ]
 
@@ -156,6 +161,100 @@ import TranslatorCore
         let sentence = String(Array(repeating: phrase, count: 3).joined().prefix(240))
         #expect(sentence.count == 240)
         #expect(pieces(sentence) == [sentence])
+    }
+
+    /// espeak-ng spells out a word with no vowel, letter by letter, so each letter costs 4
+    /// tokens or more instead of one. "zzz" 32 times is 127 characters and, in Spanish, 511
+    /// tokens, which ended the process while it weighed 127.
+    @Test func snoringIsSplit() {
+        #expect(RunOn.snoring.count == 127)
+        let result = pieces(RunOn.snoring)
+        #expect(result.count > 1)
+        #expect(result.allSatisfy { weight($0) <= Self.limit })
+        #expect(result.map { $0.split(separator: " ").count } == [8, 8, 8, 8])
+    }
+
+    @Test func aLatinWordWithoutAVowelIsSpelledOut() {
+        for word in ["zzz", "hmm", "shhh", "brrr", "pfff", "www", "x", "Q", "km", "Mr", "pst"] {
+            #expect(weight(word) == 10 * word.count, "\(word)")
+        }
+        // Y counts as a vowel.
+        for word in ["my", "why", "try", "sky", "gym", "y", "Y"] {
+            #expect(weight(word) == word.count, "\(word)")
+        }
+    }
+
+    @Test func aWordInCapitalsIsSpelledOutFromTwoLetters() {
+        for word in ["FBI", "OK", "USA", "NASA", "XVIII", "ATENCIÓN"] {
+            #expect(weight(word) == 10 * word.count, "\(word)")
+        }
+        for word in ["I", "A", "Á", "Nasa", "McDonald"] {
+            #expect(weight(word) == word.count, "\(word)")
+        }
+    }
+
+    @Test func aWordWithADigitIsSpelledOut() {
+        // The letters weigh 10 and the digits keep their own weight.
+        let digit = Self.digitWeight
+        #expect(weight("mp3") == 20 + digit)
+        #expect(weight("B2B") == 20 + digit)
+        #expect(weight("1st") == 20 + digit)
+        #expect(weight("H2O") == 20 + digit)
+        #expect(weight("4K") == 10 + digit)
+        #expect(weight("COVID19") == 50 + 2 * digit)
+        #expect(weight("1º") == 10 + digit)
+        #expect(weight("2026") == 4 * digit)
+    }
+
+    /// Spanish, French and Italian words get their vowel from an accent as often as from a
+    /// letter: "más", "tú", "sí", "là", "dès".
+    @Test func accentedVowelsAreVowels() {
+        for word in ["más", "tú", "sí", "él", "là", "dès", "né", "mà", "ùn", "œ", "æ", "ø"] {
+            #expect(weight(word) == word.count, "\(word)")
+        }
+        #expect(weight("ma\u{301}s") == 3)
+    }
+
+    /// An apostrophe is part of the word it's in, so "l'hôtel" has the vowels of "hôtel".
+    @Test func anApostropheStaysInTheWord() {
+        for word in ["l'hôtel", "c'est", "qu'il", "d'ici", "po'", "can't", "it's", "I'd", "dell’albergo"] {
+            #expect(weight(word) == word.count, "\(word)")
+        }
+    }
+
+    /// Ordinary text weighs one a character, so it's split just where it was: the vowels of
+    /// Spanish, French, Italian and English decide.
+    @Test func ordinarySentencesWeighOnePerCharacter() {
+        let sentences = [
+            "¿Me puedes ayudar a encontrar mi hotel?",
+            "El sol y la luna brillan por la mañana y por la noche, ¿verdad?",
+            "Pouvez-vous m'aider à trouver mon hôtel près de la gare ?",
+            "L'hôtel est là-bas, n'est-ce pas ? Ça ne coûte pas cher, c'est très bien.",
+            "Mi può aiutare a trovare il mio albergo? Più tardi, così, perché sì.",
+            "Can you help me find my hotel? I can't find it, it's too far, isn't it?",
+            "I'd like a coffee, please, and a glass of water for my daughter.",
+        ]
+        for sentence in sentences {
+            #expect(weight(sentence) == sentence.count, "\(sentence)")
+        }
+    }
+
+    /// The 50 fixtures are ordinary phrases, and so are the renderings of their numbers.
+    @Test func noFixtureIsSplit() throws {
+        let fixtures = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()  // KokoroEngineTests
+            .deletingLastPathComponent()  // Tests
+            .deletingLastPathComponent()  // TranslatorEngines
+            .deletingLastPathComponent()  // repo root
+            .appendingPathComponent("Fixtures/fixtures.json")
+        let entries = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: fixtures)) as? [[String: Any]])
+        #expect(entries.count == 50)
+        for entry in entries {
+            let texts = [entry["text"] as? String].compactMap { $0 } + (entry["numbers"] as? [String] ?? [])
+            for text in texts {
+                #expect(pieces(text) == [text], "\(entry["id"] ?? "?"): \(text)")
+            }
+        }
     }
 
     /// Digits are spoken as words, so a digit weighs many letters: 4 to 12 tokens each, and
@@ -203,42 +302,44 @@ import TranslatorCore
     }
 
     @Test func charactersAreWeighedByWhatTheyCost() {
-        let latin: [Character] = ["a", "Z", "é", "ñ", "ç", "ß", "ő", "e\u{301}", " ", "\n", "\t", ",", ";", ":", "?", "¿", "'", "-"]
+        let latin: [Character] = [
+            "a", "Z", "é", "ñ", "ç", "ß", "ő", "ª", "º", "e\u{301}", " ", "\n", "\t", ",", ";", ":", "?", "¿", "'", "-",
+        ]
         for character in latin {
-            #expect(SherpaKokoroVoice.weight(of: character) == 1, "\(character.unicodeScalars.map(\.value))")
+            #expect(SherpaKokoroVoice.baseWeight(of: character) == 1, "\(character.unicodeScalars.map(\.value))")
         }
         // Measured in the token log of the five voices: Devanagari costs up to 3 tokens a
         // character, a digit up to 12.4, a symbol or a letter of another script up to 24, and
         // an emoji up to 62. Each weighs at least that.
         for letter: Character in ["क", "ह", "अ", "को", "है"] {
-            #expect(SherpaKokoroVoice.weight(of: letter) == 3, "\(letter.unicodeScalars.map(\.value))")
+            #expect(SherpaKokoroVoice.baseWeight(of: letter) == 3, "\(letter.unicodeScalars.map(\.value))")
         }
         for digit in "0123456789७" {
-            #expect(SherpaKokoroVoice.weight(of: digit) >= 13, "\(digit)")
+            #expect(SherpaKokoroVoice.baseWeight(of: digit) >= 13, "\(digit)")
         }
         for spelledOut: Character in ["Я", "Ω", "ש", "م", "あ", "한", "ก", "%", "@", "&", "+", "$", "€", "©", "™", "→", "±", "/"] {
-            #expect(SherpaKokoroVoice.weight(of: spelledOut) >= 24, "\(spelledOut.unicodeScalars.map(\.value))")
+            #expect(SherpaKokoroVoice.baseWeight(of: spelledOut) >= 24, "\(spelledOut.unicodeScalars.map(\.value))")
         }
         let emoji: [Character] = [
             "\u{1F642}", "\u{1F60D}", "\u{2705}", "\u{2B50}", "\u{1F1FA}\u{1F1F8}", "\u{1F44D}\u{1F3FD}",
             "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}",
         ]
         for character in emoji {
-            #expect(SherpaKokoroVoice.weight(of: character) >= 62, "\(character.unicodeScalars.map(\.value))")
+            #expect(SherpaKokoroVoice.baseWeight(of: character) >= 62, "\(character.unicodeScalars.map(\.value))")
         }
     }
 
     /// The voice spells out a letter of a script it doesn't speak, up to 24 tokens each.
     @Test func lettersOfAnotherScriptSplitSmall() {
         let letters = String(repeating: "я", count: 100)
-        let perPiece = Self.limit / SherpaKokoroVoice.spelledOutWeight
+        let perPiece = Self.limit / SherpaKokoroVoice.otherWeight
         #expect(pieces(letters).dropLast().allSatisfy { $0.count == perPiece }, "\(pieces(letters).map(\.count))")
     }
 
     @Test func noPieceIsOverTheLimit() {
         for (name, text) in Self.longTexts {
             // A character heavier than the limit is a piece of its own, which another test covers.
-            let heaviest = text.map(SherpaKokoroVoice.weight(of:)).max() ?? 0
+            let heaviest = SherpaKokoroVoice.weights(of: Array(text)).max() ?? 0
             for limit in [Self.limit, 100, 40, 30] where limit >= heaviest {
                 let result = pieces(text, limit: limit)
                 #expect(result.count > 1, "\(name), limit \(limit)")
@@ -295,10 +396,20 @@ import TranslatorCore
     }
 
     @Test func aVeryLongWordIsCutAtTheLimit() {
-        let word = String(repeating: "x", count: 400)
+        let word = String(repeating: "ab", count: 200)
         #expect(pieces(word).map(\.count) == [Self.limit, 400 - Self.limit])
         #expect(pieces(word).joined() == word)
         #expect(pieces("short \(word) tail").map(\.count) == [5, Self.limit, 400 - Self.limit + 5])
+    }
+
+    /// espeak-ng stops at about 190 tokens in one word, so cutting one is a safe choice,
+    /// but each of its letters is spelled out, and so it weighs 10 a letter.
+    @Test func aLongWordWithoutAVowelIsCutIntoSmallPieces() {
+        let word = String(repeating: "x", count: 400)
+        let result = pieces(word)
+        let perPiece = Self.limit / SherpaKokoroVoice.spelledLetterWeight
+        #expect(result.dropLast().allSatisfy { $0.count == perPiece }, "\(result.map(\.count))")
+        #expect(result.joined() == word)
     }
 
     @Test func aWordIsCutBetweenWholeCharactersNotInsideOne() {
@@ -408,6 +519,10 @@ enum RunOn {
         let words = Array(repeating: phrase, count: 9).joined(separator: " ").split(separator: " ")
         return words.prefix(107).joined(separator: " ") + " a a"
     }()
+
+    /// "zzz" 32 times: 127 characters that Spanish turns into 511 tokens. A word with no
+    /// vowel is spelled out, and 31 of them are fine.
+    static let snoring = Array(repeating: "zzz", count: 32).joined(separator: " ")
 
     /// Four numbers of ten digits, one of eight and a word: 58 characters that English
     /// turns into exactly 510 tokens.
