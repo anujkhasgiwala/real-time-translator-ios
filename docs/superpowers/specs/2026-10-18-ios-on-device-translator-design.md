@@ -174,7 +174,7 @@ All downloads come from Hugging Face at a pinned commit, so the files can't chan
    - a status line: Listening, Translating or Speaking;
    - controls: Mic, Pause, Theme (4 palettes) and Stop.
 4. **Settings** has the model choice, storage used, model deletion and a link to Diagnostics.
-5. **Diagnostics** runs the bundled test recordings through the real engines. It shows:
+5. **Diagnostics** runs the bundled test recordings through the real engines. They're the repo's `Fixtures/`, which the app bundles as a folder reference, as it does `espeak-ng-data/`: FixtureEval reads `<dir>/fixtures.json` and `<dir>/wav/<id>.wav`. It shows:
    - transcript and translation;
    - timings: Gemma first token, Gemma total, Kokoro per sentence, first audio;
    - peak and available memory;

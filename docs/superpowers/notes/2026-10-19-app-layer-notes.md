@@ -69,6 +69,7 @@ The spec's section 7 has the layout and the one-store rule. For the screen:
 
 For the Diagnostics screen, mostly from the FixtureEval review:
 
+- **Bundle `Fixtures/` as a folder reference.** FixtureEval reads `<dir>/fixtures.json` and `<dir>/wav/<id>.wav` (`Fixture.all(in:)` and `audio(in:)`), so the app ships the repo's `Fixtures/` as a folder reference, as it does `espeak-ng-data/`, and passes that folder's URL. A group would flatten `wav/` into the bundle's root.
 - **A summary type for the UI.** `summary(of:)` returns only lines of text. Diagnostics needs a public per-language summary (parsed, valid, similarity, numbers, timings) to lay out itself.
 - **Namespacing.** FixtureEval's public free functions (`evaluate`, `summary`, `normalized`, `similarity`, and also `numbersRight` and `elapsedSeconds`) land in the app's global namespace. Put them under a type.
 - **The production configuration.** Give `evaluate` a `configure: (inout TranslationPipeline.Configuration) -> Void` parameter, so Diagnostics runs the pipeline as the session configures it.
