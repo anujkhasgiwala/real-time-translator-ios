@@ -33,25 +33,14 @@ struct LiveHuggingFaceTests {
         let kept = fileSize(part)
         #expect(kept >= 5_000_000 && kept < voices.size)
 
-        let firstReport = FirstValue()
-        try await store.download(pack) { done, _ in firstReport.set(done) }
+        let reports = ProgressLog()
+        try await store.download(pack) { reports.append($0) }
         // Resumed, not restarted: the first report already counts what was kept.
-        #expect(try #require(firstReport.value) >= kept)
+        #expect(try #require(reports.downloaded.first) >= kept)
         #expect(await store.isReady(pack))
     }
 
     private func fileSize(_ url: URL) -> Int64 {
         ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
     }
-}
-
-private final class FirstValue: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: Int64?
-
-    func set(_ value: Int64) {
-        lock.withLock { if stored == nil { stored = value } }
-    }
-
-    var value: Int64? { lock.withLock { stored } }
 }

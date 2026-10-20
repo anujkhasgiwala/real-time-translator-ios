@@ -70,13 +70,20 @@ public actor ModelStore {
     }
 
     /// Downloads and verifies whatever the pack is missing, resuming partial files.
-    /// `progress` receives the pack's bytes on disk so far and its total size.
     ///
     /// Throws `CancellationError` when the calling task is cancelled, or when the
-    /// pack is deleted meanwhile.
+    /// pack is deleted meanwhile, and a `ModelStoreError` or `URLError` when the
+    /// download fails. Calling again resumes it.
+    ///
+    /// - Parameter progress: called once at the start, counting the bytes already
+    ///   on disk, then as the download goes: about every 100 ms or 1% of the pack,
+    ///   whenever a file is complete, and with `.verifying` while a file is hashed.
+    ///   It runs on a background thread (URLSession's delegate queue, or a Swift
+    ///   concurrency thread), never the main one, and calls never overlap. Hop to
+    ///   the main actor to update the UI, and return quickly: the download waits.
     public func download(
         _ pack: ModelPack,
-        progress: @escaping @Sendable (_ done: Int64, _ total: Int64) -> Void = { _, _ in }
+        progress: @escaping @Sendable (DownloadProgress) -> Void = { _ in }
     ) async throws {
         while let deletion = deletions[pack.id] {
             _ = await deletion.result
@@ -88,15 +95,17 @@ public actor ModelStore {
         let pending = files.filter { !$0.isVerified }
         try checkSpace(for: pending)
 
-        var finished = files.filter(\.isVerified).reduce(0) { $0 + $1.file.size }
+        let reports = PackProgress(
+            total: pack.totalSize,
+            bytesOnDisk: Dictionary(uniqueKeysWithValues: files.map { ($0.file.name, $0.bytesOnDisk) }),
+            report: progress
+        )
+        reports.start()
         for stored in pending {
             guard deletionCounts[pack.id, default: 0] == deletionCount else { throw CancellationError() }
             if !stored.isVerified {  // unless another caller's transfer just finished it
-                let before = finished
-                try await waitForTransfer(of: stored) { onDisk in progress(before + onDisk, pack.totalSize) }
+                try await waitForTransfer(of: stored) { reports.update(stored.file, with: $0) }
             }
-            finished += stored.file.size
-            progress(finished, pack.totalSize)
         }
     }
 
@@ -126,11 +135,11 @@ public actor ModelStore {
 
     /// Waits for the file's transfer, and starts one unless it's running. A cancelled
     /// caller stops waiting at once; the transfer stops when nobody waits for it.
-    private func waitForTransfer(of stored: StoredFile, progress: @escaping @Sendable (Int64) -> Void) async throws {
+    private func waitForTransfer(of stored: StoredFile, events: @escaping @Sendable (TransferEvent) -> Void) async throws {
         let waiter = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                join(stored, as: waiter, continuation: continuation, progress: progress)
+                join(stored, as: waiter, continuation: continuation, events: events)
             }
         } onCancel: {
             Task { await self.stopWaiting(waiter, for: stored.url) }
@@ -141,7 +150,7 @@ public actor ModelStore {
         _ stored: StoredFile,
         as waiter: UUID,
         continuation: CheckedContinuation<Void, any Error>,
-        progress: @escaping @Sendable (Int64) -> Void
+        events: @escaping @Sendable (TransferEvent) -> Void
     ) {
         guard !Task.isCancelled else {
             continuation.resume(throwing: CancellationError())
@@ -149,7 +158,7 @@ public actor ModelStore {
         }
         let transfer = runningTransfer(of: stored)
         transfer.waiters[waiter] = continuation
-        transfer.progress.add(waiter, progress)
+        transfer.progress.add(waiter, events)
     }
 
     /// The file's transfer, started now unless one is running. A new one first waits

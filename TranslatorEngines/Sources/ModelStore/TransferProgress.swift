@@ -1,30 +1,30 @@
 import Foundation
 
-/// Passes one transfer's progress, the bytes of the file on disk, to the callers
-/// waiting for it. A caller that joins late gets the latest report at once.
+/// Passes one transfer's events to the callers waiting for it. A caller that joins
+/// late gets the latest event at once.
 final class TransferProgress: @unchecked Sendable {
     private let lock = NSLock()
-    private var observers: [UUID: @Sendable (Int64) -> Void] = [:]  // guarded by lock
-    private var latest: Int64?  // guarded by lock
+    private var observers: [UUID: @Sendable (TransferEvent) -> Void] = [:]  // guarded by lock
+    private var latest: TransferEvent?  // guarded by lock
 
-    func add(_ id: UUID, _ observer: @escaping @Sendable (Int64) -> Void) {
+    func add(_ id: UUID, _ observer: @escaping @Sendable (TransferEvent) -> Void) {
         lock.withLock {
             observers[id] = observer
             if let latest { observer(latest) }
         }
     }
 
-    /// Once this returns, the observer gets no more reports.
+    /// Once this returns, the observer gets no more events.
     func remove(_ id: UUID) {
         lock.withLock { observers[id] = nil }
     }
 
-    /// Reports under the lock, so reports never overlap or arrive out of order.
-    func send(_ onDisk: Int64) {
+    /// Sends under the lock, so events never overlap or arrive out of order.
+    func send(_ event: TransferEvent) {
         lock.withLock {
-            latest = onDisk
+            latest = event
             for observer in observers.values {
-                observer(onDisk)
+                observer(event)
             }
         }
     }

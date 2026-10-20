@@ -13,3 +13,27 @@ public enum ModelStoreError: Error, Equatable {
     /// next attempt starts over.
     case wrongHash(file: String)
 }
+
+/// Sentences the Setup screen can show as they are.
+extension ModelStoreError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case let .notEnoughSpace(needed, available):
+            "There isn't enough free space. The download needs \(Self.bytes(needed)), and \(Self.bytes(available)) is free."
+        case let .badStatus(status):
+            "The download failed: the server answered with HTTP status \(status)."
+        case let .wrongSize(file, expected, actual):
+            // Exact counts too, since the two can round to the same size.
+            "\(file) came out at \(Self.bytes(actual, exactly: true)) instead of \(Self.bytes(expected, exactly: true)). Try the download again."
+        case let .wrongHash(file):
+            "\(file) didn't match its pinned checksum, so it was deleted. Try the download again."
+        }
+    }
+
+    private static func bytes(_ count: Int64, exactly: Bool = false) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.includesActualByteCount = exactly
+        return formatter.string(fromByteCount: count)
+    }
+}

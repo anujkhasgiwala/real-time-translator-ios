@@ -282,12 +282,91 @@ import Testing
         try await store.download(ModelPack(id: "test", files: [first]))
 
         let reports = ProgressLog()
-        try await store.download(pack) { done, total in reports.append(done, total) }
+        try await store.download(pack) { reports.append($0) }
 
         #expect(StubServer.requests(for: first.url).count == 1)  // not fetched again
-        let last = try #require(reports.last)
-        #expect(last.0 == pack.totalSize && last.1 == pack.totalSize)
-        #expect(reports.all.allSatisfy { $0.done >= first.size && $0.done <= pack.totalSize })
+        #expect(reports.downloaded.first == first.size)
+        #expect(reports.downloaded.last == pack.totalSize)
+        #expect(reports.downloaded.allSatisfy { $0 >= first.size && $0 <= pack.totalSize })
+        #expect(reports.totals.allSatisfy { $0 == pack.totalSize })
+    }
+
+    @Test func progressStartsFromTheBytesAlreadyOnDisk() async throws {
+        let (file, body) = StubServer.file("model.bin")
+        let pack = ModelPack(id: "test", files: [file])
+        try write(body.prefix(100_000), to: part(of: file, in: pack))
+
+        let reports = ProgressLog()
+        try await makeStore().download(pack) { reports.append($0) }
+
+        #expect(reports.all.first == .downloading(done: 100_000, total: file.size))
+    }
+
+    @Test func progressSaysWhenAFileIsBeingVerified() async throws {
+        let (file, _) = StubServer.file("model.bin")
+        let reports = ProgressLog()
+        try await makeStore().download(ModelPack(id: "test", files: [file])) { reports.append($0) }
+
+        #expect(reports.all.suffix(2) == [.downloading(done: file.size, total: file.size), .verifying(file: "model.bin")])
+    }
+
+    @Test func aFastDownloadIsReportedEachPercent() {
+        let file = ModelFile(name: "model.bin", url: URL(string: "https://stub.test/model.bin")!, size: 1_000_000, sha256: "")
+        let clock = FakeClock()  // never moves: the whole download in an instant
+        let reports = ProgressLog()
+        let progress = PackProgress(total: file.size, bytesOnDisk: ["model.bin": 0], now: clock.read, report: reports.append)
+
+        progress.start()
+        for kilobytes in 1...1_000 {
+            progress.update(file, with: .onDisk(Int64(kilobytes) * 1_000))
+        }
+
+        // The start, then every 10 KB: the last of those is the end.
+        #expect(reports.downloaded == [0] + (1...100).map { Int64($0) * 10_000 })
+    }
+
+    @Test func aSlowDownloadIsReportedEvery100Milliseconds() {
+        let file = ModelFile(name: "model.bin", url: URL(string: "https://stub.test/model.bin")!, size: 100_000_000, sha256: "")
+        let clock = FakeClock()
+        let reports = ProgressLog()
+        let progress = PackProgress(total: file.size, bytesOnDisk: ["model.bin": 0], now: clock.read, report: reports.append)
+
+        progress.start()
+        for kilobytes in 1...1_000 {  // 1 KB a millisecond: never 1% between reports
+            clock.advance(by: .milliseconds(1))
+            progress.update(file, with: .onDisk(Int64(kilobytes) * 1_000))
+        }
+
+        #expect(reports.downloaded == [0] + (1...10).map { Int64($0) * 100_000 })
+    }
+
+    @Test func aFileThatCompletesIsAlwaysReported() {
+        let file = ModelFile(name: "model.bin", url: URL(string: "https://stub.test/model.bin")!, size: 1_000_000, sha256: "")
+        let reports = ProgressLog()
+        let progress = PackProgress(total: file.size, bytesOnDisk: ["model.bin": 0], now: FakeClock().read, report: reports.append)
+
+        progress.start()
+        progress.update(file, with: .onDisk(999_999))
+        progress.update(file, with: .onDisk(1_000_000))  // under 1% after the last report, but complete
+        progress.update(file, with: .verifying)
+
+        #expect(reports.all == [
+            .downloading(done: 0, total: 1_000_000),
+            .downloading(done: 999_999, total: 1_000_000),
+            .downloading(done: 1_000_000, total: 1_000_000),
+            .verifying(file: "model.bin"),
+        ])
+    }
+
+    @Test func errorsReadAsSentences() {
+        let space = ModelStoreError.notEnoughSpace(needed: 3_000_000_000, available: 1_000_000_000).localizedDescription
+        #expect(space.hasPrefix("There isn't enough free space."))
+        #expect(space.contains(ByteCountFormatter.string(fromByteCount: 3_000_000_000, countStyle: .file)))
+        #expect(space.contains(ByteCountFormatter.string(fromByteCount: 1_000_000_000, countStyle: .file)))
+        #expect(ModelStoreError.badStatus(404).localizedDescription.hasSuffix("HTTP status 404."))
+        let size = ModelStoreError.wrongSize(file: "model.onnx", expected: 325_560_556, actual: 1_000).localizedDescription
+        #expect(size.hasPrefix("model.onnx came out at"))
+        #expect(ModelStoreError.wrongHash(file: "voices.bin").localizedDescription.hasPrefix("voices.bin didn't match"))
     }
 
     @Test func packsKeepTheirFilesInTheirOwnFolders() async throws {
@@ -700,14 +779,36 @@ final class StubServer: URLProtocol, @unchecked Sendable {
 }
 
 
-final class ProgressLog: @unchecked Sendable {
+/// A clock that moves only when told to.
+final class FakeClock: @unchecked Sendable {
     private let lock = NSLock()
-    private var reports: [(done: Int64, total: Int64)] = []
+    private var instant = ContinuousClock.now  // guarded by lock
 
-    func append(_ done: Int64, _ total: Int64) {
-        lock.withLock { reports.append((done, total)) }
+    func read() -> ContinuousClock.Instant {
+        lock.withLock { instant }
     }
 
-    var all: [(done: Int64, total: Int64)] { lock.withLock { reports } }
-    var last: (Int64, Int64)? { lock.withLock { reports.last.map { ($0.done, $0.total) } } }
+    func advance(by duration: Duration) {
+        lock.withLock { instant += duration }
+    }
+}
+
+final class ProgressLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reports: [DownloadProgress] = []  // guarded by lock
+
+    func append(_ progress: DownloadProgress) {
+        lock.withLock { reports.append(progress) }
+    }
+
+    var all: [DownloadProgress] { lock.withLock { reports } }
+
+    /// The bytes done in each `.downloading` report.
+    var downloaded: [Int64] {
+        all.compactMap { if case let .downloading(done, _) = $0 { done } else { nil } }
+    }
+
+    var totals: [Int64] {
+        all.compactMap { if case let .downloading(_, total) = $0 { total } else { nil } }
+    }
 }

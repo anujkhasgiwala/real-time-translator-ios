@@ -31,28 +31,33 @@ struct StoredFile: Sendable {
         return partial <= file.size ? partial : 0
     }
 
-    /// Brings the file to verified, unless it already is. The store runs this off
-    /// its actor, since hashing gigabytes takes seconds.
-    func obtain(session: URLSession, progress: @escaping @Sendable (Int64) -> Void) async throws {
+    /// Brings the file to verified, unless it already is, and tells `events` how
+    /// it's going. The store runs this off its actor, since hashing gigabytes takes
+    /// seconds.
+    func obtain(session: URLSession, events: @escaping @Sendable (TransferEvent) -> Void) async throws {
         try Task.checkCancellation()
         guard !isVerified else { return }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         // A marker left from an earlier copy mustn't vouch for whatever comes next.
         try Self.removeIfPresent(marker)
-        if try keepCompleteFile() { return }
-        try await fetch(session: session, progress: progress)
+        if try keepCompleteFile(events: events) { return }
+        try await fetch(session: session) { events(.onDisk($0)) }
+        events(.verifying)
         try moveIntoPlaceIfItsHashPasses()
     }
 
     /// A complete file without a marker, as a kill during hashing leaves it, is
     /// hashed rather than downloaded again. Says whether it passed. Any other file
     /// in its place is deleted.
-    private func keepCompleteFile() throws -> Bool {
+    private func keepCompleteFile(events: @Sendable (TransferEvent) -> Void) throws -> Bool {
         guard let size = Self.size(of: url) else { return false }
-        if size == file.size, try Self.sha256(of: url) == file.sha256 {
-            try writeMarker()
-            try Self.removeIfPresent(part)
-            return true
+        if size == file.size {
+            events(.verifying)
+            if try Self.sha256(of: url) == file.sha256 {
+                try writeMarker()
+                try Self.removeIfPresent(part)
+                return true
+            }
         }
         try FileManager.default.removeItem(at: url)
         return false
