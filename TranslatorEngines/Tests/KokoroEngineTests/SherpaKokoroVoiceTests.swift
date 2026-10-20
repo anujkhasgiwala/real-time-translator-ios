@@ -108,7 +108,8 @@ import TranslatorCore
 
 /// The splitting that keeps run-on text under sherpa-onnx's chunk limit. No model needed.
 @Suite struct TextPieceTests {
-    static let limit = SherpaKokoroVoice.maxPieceLength
+    static let limit = SherpaKokoroVoice.maxPieceWeight
+    static let digitWeight = SherpaKokoroVoice.digitWeight
 
     /// Long texts of the kinds the limit has to hold for.
     static let longTexts: [(name: String, text: String)] = [
@@ -117,17 +118,23 @@ import TranslatorCore
             .joined(separator: ", ")),
         ("Hindi", Array(repeating: "क्या आप मेरा होटल ढूँढने में मेरी मदद कर सकते हैं", count: 10).joined(separator: " ")),
         ("whitespace runs", Array(repeating: "palabra", count: 60).joined(separator: " \n\t  ")),
-        ("digits", Array(repeating: "1234567890", count: 30).joined(separator: " ")),
+        ("digits with spaces", Array(repeating: "1234567890", count: 30).joined(separator: " ")),
+        ("digits and a word", Array(repeating: RunOn.digitsAndAWord, count: 3).joined(separator: " ")),
+        ("emoji", Array(repeating: "\u{1F642}", count: 30).joined(separator: " ")),
+        ("symbols", Array(repeating: "50% off @ AT&T", count: 20).joined(separator: " ")),
+        ("another script", Array(repeating: "Привет мир как дела", count: 20).joined(separator: " ")),
         ("padded", "   " + RunOn.spanish + "  \n "),
+        ("digits without spaces", String(repeating: "1234567890", count: 20)),
         ("one long word", String(repeating: "x", count: 400)),
         ("combining marks", String(repeating: "e\u{301}", count: 400)),
     ]
 
-    /// A word that's cut in two doesn't come back as the same words.
-    static let withoutLongWords = longTexts.filter { $0.name != "one long word" && $0.name != "combining marks" }
-
     func pieces(_ text: String, limit: Int = TextPieceTests.limit) -> [String] {
         SherpaKokoroVoice.pieces(of: text, limit: limit)
+    }
+
+    func weight(_ text: String) -> Int {
+        SherpaKokoroVoice.weightedLength(of: text)
     }
 
     @Test func shortTextIsOnePieceAndUnchanged() {
@@ -136,20 +143,106 @@ import TranslatorCore
         }
     }
 
-    @Test func textOneCharacterOverTheLimitIsSplit() {
-        let text = Array(repeating: "a", count: 76).joined(separator: " ")
-        #expect(text.count == Self.limit + 1)
+    @Test func textOneUnitOverTheLimitIsSplit() {
+        let text = Array(repeating: "a", count: (Self.limit + 2) / 2).joined(separator: " ")  // 251 characters
+        #expect(weight(text) == Self.limit + 1)
         let result = pieces(text)
         #expect(result.count == 2)
-        #expect(result.allSatisfy { $0.count <= Self.limit })
+        #expect(result.allSatisfy { weight($0) <= Self.limit })
+    }
+
+    @Test func aLatinSentenceOf240CharactersIsNotSplit() {
+        let phrase = "Cuando llegues a la estación, gira a la izquierda; el hotel es el tercer edificio, justo después de la panadería: "
+        let sentence = String(Array(repeating: phrase, count: 3).joined().prefix(240))
+        #expect(sentence.count == 240)
+        #expect(pieces(sentence) == [sentence])
+    }
+
+    /// Digits are spoken as words, so a digit weighs many letters: 4 to 12 tokens each, and
+    /// "7777777777" is 124 tokens in English. A piece holds 17 of them, not the 62 that 4 a
+    /// digit would allow.
+    @Test func aTwoHundredDigitStringSplitsInPiecesOfAtMost62Digits() {
+        let digits = String(repeating: "1234567890", count: 20)
+        let result = pieces(digits)
+        #expect(result.allSatisfy { $0.count <= 62 })
+        #expect(result.joined() == digits)
+        let perPiece = Self.limit / Self.digitWeight
+        #expect(result.dropLast().allSatisfy { $0.count == perPiece }, "\(result.map(\.count))")
+        #expect(result.allSatisfy { weight($0) <= Self.limit })
+    }
+
+    /// 58 characters that end the process in one call, because English turns them into
+    /// exactly 510 tokens. A limit that counted characters would let them through whole.
+    @Test func digitsThatEndedTheProcessAreSplit() {
+        #expect(RunOn.digitsAndAWord.count == 58)
+        let result = pieces(RunOn.digitsAndAWord)
+        #expect(result.count > 1)
+        #expect(result.allSatisfy { weight($0) <= Self.limit })
+        #expect(result.joined(separator: " ") == RunOn.digitsAndAWord)
+    }
+
+    /// A Devanagari letter weighs 3 and a space 1, so 119 characters are over the limit,
+    /// though a Latin piece holds twice as many.
+    @Test func aDevanagariStringSplitsByWeight() {
+        let letters = String(repeating: "क", count: 100)
+        let perPiece = Self.limit / SherpaKokoroVoice.devanagariWeight
+        #expect(pieces(letters).map(\.count) == [perPiece, 100 - perPiece])
+
+        let text = Array(repeating: "कखगघङ", count: 20).joined(separator: " ")
+        #expect(text.count == 119)
+        let result = pieces(text)
+        #expect(result.count == 2, "\(result.map(\.count))")
+        #expect(result.allSatisfy { weight($0) <= Self.limit })
+        #expect(result.joined(separator: " ").split(separator: " ") == text.split(separator: " "))
+    }
+
+    @Test func aCharacterHeavierThanTheLimitIsAPieceOfItsOwn() {
+        #expect(pieces("1 2 3", limit: Self.digitWeight - 1) == ["1", "2", "3"])
+        #expect(pieces("12 34", limit: Self.digitWeight - 1) == ["1", "2", "3", "4"])
+        #expect(pieces("a 7", limit: Self.digitWeight - 1) == ["a", "7"])
+    }
+
+    @Test func charactersAreWeighedByWhatTheyCost() {
+        let latin: [Character] = ["a", "Z", "é", "ñ", "ç", "ß", "ő", "e\u{301}", " ", "\n", "\t", ",", ";", ":", "?", "¿", "'", "-"]
+        for character in latin {
+            #expect(SherpaKokoroVoice.weight(of: character) == 1, "\(character.unicodeScalars.map(\.value))")
+        }
+        // Measured in the token log of the five voices: Devanagari costs up to 3 tokens a
+        // character, a digit up to 12.4, a symbol or a letter of another script up to 24, and
+        // an emoji up to 62. Each weighs at least that.
+        for letter: Character in ["क", "ह", "अ", "को", "है"] {
+            #expect(SherpaKokoroVoice.weight(of: letter) == 3, "\(letter.unicodeScalars.map(\.value))")
+        }
+        for digit in "0123456789७" {
+            #expect(SherpaKokoroVoice.weight(of: digit) >= 13, "\(digit)")
+        }
+        for spelledOut: Character in ["Я", "Ω", "ש", "م", "あ", "한", "ก", "%", "@", "&", "+", "$", "€", "©", "™", "→", "±", "/"] {
+            #expect(SherpaKokoroVoice.weight(of: spelledOut) >= 24, "\(spelledOut.unicodeScalars.map(\.value))")
+        }
+        let emoji: [Character] = [
+            "\u{1F642}", "\u{1F60D}", "\u{2705}", "\u{2B50}", "\u{1F1FA}\u{1F1F8}", "\u{1F44D}\u{1F3FD}",
+            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}",
+        ]
+        for character in emoji {
+            #expect(SherpaKokoroVoice.weight(of: character) >= 62, "\(character.unicodeScalars.map(\.value))")
+        }
+    }
+
+    /// The voice spells out a letter of a script it doesn't speak, up to 24 tokens each.
+    @Test func lettersOfAnotherScriptSplitSmall() {
+        let letters = String(repeating: "я", count: 100)
+        let perPiece = Self.limit / SherpaKokoroVoice.spelledOutWeight
+        #expect(pieces(letters).dropLast().allSatisfy { $0.count == perPiece }, "\(pieces(letters).map(\.count))")
     }
 
     @Test func noPieceIsOverTheLimit() {
         for (name, text) in Self.longTexts {
-            for limit in [Self.limit, 40, 7] {
+            // A character heavier than the limit is a piece of its own, which another test covers.
+            let heaviest = text.map(SherpaKokoroVoice.weight(of:)).max() ?? 0
+            for limit in [Self.limit, 100, 40, 30] where limit >= heaviest {
                 let result = pieces(text, limit: limit)
                 #expect(result.count > 1, "\(name), limit \(limit)")
-                #expect(result.allSatisfy { $0.count <= limit }, "\(name), limit \(limit): \(result.map(\.count))")
+                #expect(result.allSatisfy { weight($0) <= limit }, "\(name), limit \(limit): \(result.map(weight))")
             }
         }
     }
@@ -172,9 +265,11 @@ import TranslatorCore
     }
 
     @Test func piecesJoinedWithSpacesGiveBackTheWords() {
-        for (name, text) in Self.withoutLongWords {
-            for limit in [Self.limit, 40, 12] {
-                let words = text.split(whereSeparator: \.isWhitespace)
+        for (name, text) in Self.longTexts {
+            let words = text.split(whereSeparator: \.isWhitespace)
+            // A word that's heavier than the limit is cut in two, and then it isn't the same word.
+            let heaviestWord = words.map { weight(String($0)) }.max() ?? 0
+            for limit in [Self.limit, 150] where limit >= heaviestWord {
                 let joined = pieces(text, limit: limit).joined(separator: " ").split(whereSeparator: \.isWhitespace)
                 #expect(joined == words, "\(name), limit \(limit)")
             }
@@ -193,21 +288,23 @@ import TranslatorCore
     }
 
     @Test func punctuationInsideAWordIsNotAClause() {
-        #expect(pieces("see you at 10:30 tomorrow", limit: 16) == ["see you at 10:30", "tomorrow"])
-        #expect(pieces("it costs 1,000 euros here", limit: 16) == ["it costs 1,000", "euros here"])
+        // The limits are the weight of "see you at 10:30" and of "it costs 1,000": four digits
+        // and eleven or ten letters, spaces and marks.
+        #expect(pieces("see you at 10:30 tomorrow", limit: 12 + 4 * Self.digitWeight) == ["see you at 10:30", "tomorrow"])
+        #expect(pieces("it costs 1,000 euros here", limit: 10 + 4 * Self.digitWeight) == ["it costs 1,000", "euros here"])
     }
 
     @Test func aVeryLongWordIsCutAtTheLimit() {
         let word = String(repeating: "x", count: 400)
-        #expect(pieces(word).map(\.count) == [150, 150, 100])
+        #expect(pieces(word).map(\.count) == [Self.limit, 400 - Self.limit])
         #expect(pieces(word).joined() == word)
-        #expect(pieces("short \(word) tail").map(\.count) == [5, 150, 150, 105])
+        #expect(pieces("short \(word) tail").map(\.count) == [5, Self.limit, 400 - Self.limit + 5])
     }
 
     @Test func aWordIsCutBetweenWholeCharactersNotInsideOne() {
         let word = String(repeating: "e\u{301}", count: 400)  // two scalars each, one character
         let result = pieces(word)
-        #expect(result.map(\.count) == [150, 150, 100])
+        #expect(result.map(\.count) == [Self.limit, 400 - Self.limit])
         #expect(result.joined() == word)
     }
 }
@@ -275,6 +372,24 @@ struct SherpaKokoroVoiceTests {
         #expect(audio.durationSeconds > 15 && audio.durationSeconds < 40, "\(audio)")
     }
 
+    /// 58 characters that ended the process too: English turns them into 510 tokens, a chunk
+    /// of 509 and a tail of one that sherpa-onnx merges back, which is one token too many.
+    /// A limit that counted characters let them through whole.
+    @Test func digitsThatLandOnTheMergeLimitAreSpokenNotFatal() async throws {
+        let voice = try RealKokoro.load()
+        let audio = try await voice.synthesize(RunOn.digitsAndAWord, language: .english)
+        #expect(audio.sampleRate == 24_000)
+        #expect(audio.durationSeconds > 15 && audio.durationSeconds < 40, "\(audio)")
+    }
+
+    /// 100 digits are about 1,000 tokens and nearly a minute of speech, in a handful of pieces.
+    @Test func aLongDigitRunIsSpokenNotFatal() async throws {
+        let voice = try RealKokoro.load()
+        let audio = try await voice.synthesize(RunOn.digits, language: .english)
+        #expect(audio.sampleRate == 24_000)
+        #expect(audio.durationSeconds > 30 && audio.durationSeconds < 90, "\(audio)")
+    }
+
     @Test func callsAtTheSameTimeBothFinish() async throws {
         let voice = try RealKokoro.load()
         async let english = voice.synthesize("Hello there.", language: .english)
@@ -285,14 +400,21 @@ struct SherpaKokoroVoiceTests {
     }
 }
 
-/// 107 words and then " a a": 465 characters with no `.!?`. In one call, sherpa-onnx
-/// 1.13.8 ends the process on it.
+/// Texts that end the process when sherpa-onnx 1.13.8 gets them in one call.
 enum RunOn {
+    /// 107 words and then " a a": 465 characters with no `.!?`.
     static let spanish: String = {
         let phrase = "el sol sale por la mañana y la luna brilla de noche"
         let words = Array(repeating: phrase, count: 9).joined(separator: " ").split(separator: " ")
         return words.prefix(107).joined(separator: " ") + " a a"
     }()
+
+    /// Four numbers of ten digits, one of eight and a word: 58 characters that English
+    /// turns into exactly 510 tokens.
+    static let digitsAndAWord = "1234567890 1234567890 1234567890 1234567890 12345678 dolla"
+
+    /// 100 digits in groups of ten. Not a trap by itself, but a long run of numbers.
+    static let digits = Array(repeating: "1234567890", count: 10).joined(separator: " ")
 }
 
 enum RealKokoro {
