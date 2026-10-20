@@ -126,6 +126,7 @@ import TranslatorCore
         #expect(result.translation == "Il treno parte alle 7:45.")
         #expect(result.similarity == 1)
         #expect(result.numbersRight == true)
+        #expect(result.firstTokenSeconds != nil)
         #expect(result.modelSeconds != nil)
         #expect(model.systemPrompts.first?.contains("4. NUMBERS:") == true)
     }
@@ -172,12 +173,103 @@ import TranslatorCore
         #expect(result.synthesisSeconds == nil)
     }
 
-    @Test func otherOutcomesAreRecorded() async throws {
-        let silence = try await evaluate(try fixture("en-01"), in: Self.fixtures, model: CannedModel(""), voice: Mute(), preserveNumbers: true)
+    @Test func everyOutcomeIsRecordedAndTimed() async throws {
+        let en01 = try fixture("en-01")
+        func run(_ model: any TranslationModel) async throws -> FixtureResult {
+            try await evaluate(en01, in: Self.fixtures, model: model, voice: Mute(), preserveNumbers: true)
+        }
+        let silence = try await run(CannedModel(""))
         #expect(silence.status == .noSpeech)
-        let garbled = try await evaluate(try fixture("en-01"), in: Self.fixtures, model: CannedModel("just noise"), voice: Mute(), preserveNumbers: true)
+        let garbled = try await run(CannedModel("just noise"))
         #expect(garbled.status == .unintelligible)
         #expect(garbled.detail == "just noise")
+        let refused = try await run(CannedModel("English: Nice to meet you\nSpanish: No puedo traducir eso."))
+        #expect(refused.status == .invalid)
+        #expect(refused.translation == "No puedo traducir eso.")
+        let failed = try await run(FailingModel())
+        #expect(failed.status == .modelError)
+        #expect(failed.detail == "model down")
+        // Failures are timed too, so a slow one still shows in the medians.
+        for result in [silence, garbled, refused, failed] {
+            #expect(result.modelSeconds != nil, "no time for \(result.status)")
+        }
+    }
+
+    @Test func cancellingStopsThePipelineAndThrows() async throws {
+        let model = StalledModel()
+        let en01 = try fixture("en-01")
+        let evaluation = Task {
+            try await evaluate(en01, in: Self.fixtures, model: model, voice: Mute(), preserveNumbers: true)
+        }
+        try await waitUntil { model.callCount == 1 }
+        evaluation.cancel()
+        await #expect(throws: CancellationError.self) { try await evaluation.value }
+        // Stopping the pipeline cancels the model's stream.
+        try await waitUntil { model.endings == ["cancelled"] }
+    }
+
+    @Test func aFixtureThatRunsOutOfTimeIsAModelError() async throws {
+        let model = StalledModel()
+        let result = try await evaluate(
+            try fixture("en-08"), in: Self.fixtures, model: model, voice: Mute(), preserveNumbers: true, timeout: .milliseconds(200)
+        )
+        #expect(result.status == .modelError)
+        #expect(result.detail == "timed out after 0.2 s")
+        let seconds = try #require(result.modelSeconds)
+        #expect(seconds >= 0.2 && seconds < 2)
+        #expect(result.numbersRight == false)  // a number phrase that never came back lost its number
+        try await waitUntil { model.endings == ["cancelled"] }
+    }
+
+    @Test func eventsThatEndWithoutAnOutcomeGiveNone() async throws {
+        let en01 = try fixture("en-01")
+        let (silent, silentSink) = AsyncStream.makeStream(of: PipelineEvent.self)
+        silentSink.yield(.translating(phraseID: 1))
+        silentSink.finish()
+        #expect(await collectOutcome(of: en01, in: silent, submitted: .now, waitForSpeech: false) == nil)
+
+        // Waiting for speech, a transcript whose speech never finished isn't an outcome either.
+        let (unspoken, unspokenSink) = AsyncStream.makeStream(of: PipelineEvent.self)
+        unspokenSink.yield(.transcript(TranscriptEntry(
+            phraseID: 1, source: "Nice to meet you", target: "Mucho gusto.", isValid: true, firstTokenSeconds: 0.5, modelSeconds: 1
+        )))
+        unspokenSink.finish()
+        #expect(await collectOutcome(of: en01, in: unspoken, submitted: .now, waitForSpeech: true) == nil)
+    }
+
+    @Test func aFixtureThePipelineCantRunThrowsInsteadOfTrapping() async throws {
+        func run(_ fixture: Fixture) async throws {
+            _ = try await evaluate(fixture, in: Self.fixtures, model: CannedModel(""), voice: Mute(), preserveNumbers: true)
+        }
+        let unknown = Fixture(id: "xx-01", language: "Klingon", voice: "Samantha", target: "English", text: "nuqneH", numbers: nil)
+        await #expect(throws: FixtureEvalError.unknownLanguage(fixture: "xx-01", language: "Klingon")) { try await run(unknown) }
+        let same = Fixture(id: "en-01", language: "English", voice: "Samantha", target: "English", text: "Nice to meet you.", numbers: nil)
+        await #expect(throws: FixtureEvalError.sameLanguage(fixture: "en-01", language: "English")) { try await run(same) }
+        let unrecorded = Fixture(id: "en-99", language: "English", voice: "Samantha", target: "Spanish", text: "Hello.", numbers: nil)
+        let error = await #expect(throws: FixtureEvalError.self) { try await run(unrecorded) }
+        if case .unreadableRecording(fixture: "en-99", let reason)? = error {
+            #expect(reason.contains("en-99.wav"), "\(reason)")
+        } else {
+            Issue.record("expected unreadableRecording, got \(String(describing: error))")
+        }
+    }
+
+    @Test func validationFindsWhatEvaluateWouldThrowOn() throws {
+        try fixture("en-01").validate(in: Self.fixtures)
+        let same = Fixture(id: "en-01", language: "English", voice: "Samantha", target: "English", text: "Nice to meet you.", numbers: nil)
+        #expect(throws: FixtureEvalError.sameLanguage(fixture: "en-01", language: "English")) { try same.validate(in: Self.fixtures) }
+        let unrecorded = Fixture(id: "en-99", language: "English", voice: "Samantha", target: "Spanish", text: "Hello.", numbers: nil)
+        #expect(throws: FixtureEvalError.self) { try unrecorded.validate(in: Self.fixtures) }
+        #expect("\(FixtureEvalError.unknownLanguage(fixture: "xx-01", language: "Klingon"))" == "xx-01: unknown language \"Klingon\"")
+    }
+}
+
+/// Polls `condition` every 5 ms until it holds, and fails the test if it doesn't within `timeout`.
+private func waitUntil(timeout: Duration = .seconds(2), _ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + timeout
+    while !condition() {
+        try #require(ContinuousClock.now < deadline, "condition still false after \(timeout)")
+        try await Task.sleep(for: .milliseconds(5))
     }
 }
 
@@ -201,6 +293,43 @@ private final class CannedModel: TranslationModel, @unchecked Sendable {
                 continuation.yield(answer)
             }
             continuation.finish()
+        }
+    }
+}
+
+/// Throws for every phrase.
+private struct FailingModel: TranslationModel {
+    struct Down: Error, CustomStringConvertible {
+        var description: String { "model down" }
+    }
+
+    func translate(audioWAV: Data, systemPrompt: String, userPrompt: String) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { $0.finish(throwing: Down()) }
+    }
+}
+
+/// Never answers. Records how many phrases it got and how each stream ended.
+private final class StalledModel: TranslationModel, @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    private var recordedEndings: [String] = []
+    private var openStreams: [AsyncThrowingStream<String, Error>.Continuation] = []
+
+    var callCount: Int { lock.withLock { calls } }
+    /// How each stream ended: "cancelled" or "finished".
+    var endings: [String] { lock.withLock { recordedEndings } }
+
+    func translate(audioWAV: Data, systemPrompt: String, userPrompt: String) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.onTermination = { [weak self] reason in
+                let name = if case .cancelled = reason { "cancelled" } else { "finished" }
+                self?.lock.withLock { self?.recordedEndings.append(name) }
+            }
+            // Kept and never finished, so the stream stays open until its reader goes away.
+            lock.withLock {
+                calls += 1
+                openStreams.append(continuation)
+            }
         }
     }
 }
