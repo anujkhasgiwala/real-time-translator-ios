@@ -575,6 +575,30 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: store.folder(for: pack).path))
     }
 
+    /// The folder belongs to the pack's id, so a delete through a pack value that
+    /// lists other files still stops what's downloading into it.
+    @Test func deleteStopsEveryTransferInThePacksFolderNotJustTheFilesItLists() async throws {
+        let paused = Latch()
+        defer { paused.open() }
+        let (downloadingFile, _) = StubServer.file("a.bin", pauseAfter: 100_000, until: paused)
+        let (listedFile, _) = StubServer.file("b.bin")
+        let downloading = ModelPack(id: "same", files: [downloadingFile])
+        let deleting = ModelPack(id: "same", files: [listedFile])
+        let store = makeStore()
+        let download = Task { try await store.download(downloading) }
+        try await eventually { size(of: part(of: downloadingFile, in: downloading)) == 100_000 }
+        let deletedPart = try FileHandle(forReadingFrom: part(of: downloadingFile, in: downloading))
+        defer { try? deletedPart.close() }
+
+        try await store.delete(deleting)
+
+        await #expect(throws: CancellationError.self) { try await download.value }
+        paused.open()  // the rest of a.bin, were its request still running
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try deletedPart.seekToEnd() == 100_000)
+        #expect(!FileManager.default.fileExists(atPath: store.folder(for: deleting).path))
+    }
+
     @Test func aRequestInACancelledTaskEndsWithCancellationError() async throws {
         let (file, _) = StubServer.file("model.bin")
         let part = part(of: file, in: ModelPack(id: "test", files: [file]))

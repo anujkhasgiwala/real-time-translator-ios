@@ -206,16 +206,20 @@ public actor ModelStore {
         }
     }
 
+    /// Stops every transfer into the pack's folder, not only those of the files this
+    /// pack value lists: the folder belongs to the id, which other values share.
     private func stopTransfersAndRemoveFolder(of pack: ModelPack) async throws {
         defer { deletions[pack.id] = nil }
         deletionCounts[pack.id, default: 0] += 1
-        for stored in storedFiles(of: pack) {
-            guard let transfer = transfers[stored.url] else { continue }
+        let folder = folder(for: pack)
+        let inFolder = transfers.filter { $0.key.deletingLastPathComponent().path == folder.path }.values
+        for transfer in inFolder {
             transfer.resumeAll(with: .failure(CancellationError()))
             transfer.stop()
+        }
+        for transfer in inFolder {
             await transfer.job.value
         }
-        let folder = folder(for: pack)
         if FileManager.default.fileExists(atPath: folder.path) {
             try FileManager.default.removeItem(at: folder)
         }
