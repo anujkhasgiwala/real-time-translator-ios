@@ -430,10 +430,11 @@ import Testing
     }
 
     /// The script fetches the app's bundled espeak-ng data from the same Kokoro
-    /// commit the app downloads its model from.
-    @Test func fetchKokoroPinsTheCatalogsKokoroRevision() throws {
+    /// commit the app downloads its model from, and checks the model files it
+    /// fetches against the same sizes and hashes.
+    @Test func fetchKokoroPinsWhatTheCatalogPins() throws {
         let script = try String(contentsOf: repositoryRoot.appendingPathComponent("scripts/fetch-kokoro.sh"), encoding: .utf8)
-        let lines = script.split(separator: "\n")
+        let lines = script.split(separator: "\n").map(String.init)
         let repo = try #require(lines.first { $0.hasPrefix("REPO=") }?.dropFirst("REPO=".count))
         let rev = try #require(lines.first { $0.hasPrefix("REV=") }?.dropFirst("REV=".count))
 
@@ -441,6 +442,13 @@ import Testing
             #expect(file.url.absoluteString.hasPrefix("https://huggingface.co/\(repo)/resolve/"))
             #expect(revision(of: file) == String(rev))
         }
+
+        // MODEL_FILES=(  then one "name size sha256" line per file, then )
+        let start = try #require(lines.firstIndex { $0.hasPrefix("MODEL_FILES=(") })
+        let entries = lines[(start + 1)...].prefix { $0 != ")" }.map {
+            $0.trimmingCharacters(in: CharacterSet(charactersIn: " \""))
+        }
+        #expect(entries == ModelCatalog.kokoro.files.map { "\($0.name) \($0.size) \($0.sha256)" })
     }
 
     /// The commit in a "https://huggingface.co/<owner>/<repo>/resolve/<revision>/<path>" URL.
