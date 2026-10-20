@@ -11,6 +11,11 @@ private let repoFixtures = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()  // repo root
     .appendingPathComponent("Fixtures")
 
+/// $TMPDIR when it's set, so a run can be kept out of the system's temporary folder:
+/// Foundation's `temporaryDirectory` ignores it.
+private let temporaryDirectory = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+    ?? FileManager.default.temporaryDirectory
+
 @Suite struct OptionsTests {
     @Test func defaultsToTheCPUAndTheAppsPrompt() throws {
         let options = try Options.parse(["--model", "m.litertlm", "--fixtures", "Fixtures"])
@@ -105,13 +110,13 @@ private let repoFixtures = URL(fileURLWithPath: #filePath)
     @Test func whatWouldStopTheRunIsFoundBeforeTheModelLoads() throws {
         let fixtures = try Fixture.all(in: repoFixtures)
         var options = try Options.parse(["--model", "m", "--fixtures", repoFixtures.path])
-        options.out = FileManager.default.temporaryDirectory.appendingPathComponent("engine-eval-test.json")
+        options.out = temporaryDirectory.appendingPathComponent("engine-eval-test.json")
         try EngineEval.checkBeforeLoading(fixtures, options)
 
         options.out = URL(fileURLWithPath: "/no/such/directory/r.json")
         let error = #expect(throws: RunError.self) { try EngineEval.checkBeforeLoading(fixtures, options) }
         #expect(error?.description.contains("/no/such/directory") == true)
-        options.out = FileManager.default.temporaryDirectory
+        options.out = temporaryDirectory
         #expect(throws: RunError.self) { try EngineEval.checkBeforeLoading(fixtures, options) }
 
         options.out = nil
@@ -124,7 +129,7 @@ private let repoFixtures = URL(fileURLWithPath: #filePath)
     @Test func aKokoroDirectoryMissingItsFilesIsFoundBeforeTheModelLoads() throws {
         let fixtures = try Fixture.all(in: repoFixtures)
         var options = try Options.parse(["--model", "m", "--fixtures", repoFixtures.path])
-        let kokoro = FileManager.default.temporaryDirectory.appendingPathComponent("engine-eval-kokoro-\(UUID().uuidString)")
+        let kokoro = temporaryDirectory.appendingPathComponent("engine-eval-kokoro-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: kokoro) }
 
         options.kokoro = kokoro

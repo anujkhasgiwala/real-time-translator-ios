@@ -97,6 +97,14 @@ enum RealModel {
     static let url: URL? = ProcessInfo.processInfo.environment["GEMMA_MODEL"]
         .map { URL(fileURLWithPath: NSString(string: $0).expandingTildeInPath) }
 
+    /// This suite's own LiteRT-LM cache, about 850 MB, kept between runs so it's built
+    /// once. TranslateAndSpeakTests has its own, since the two suites run at the same
+    /// time. It's under $TMPDIR when that's set: Foundation's `temporaryDirectory`
+    /// ignores it.
+    static let cache = (ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        ?? FileManager.default.temporaryDirectory)
+        .appendingPathComponent("litert-cache-LiteRTGemmaModelTests")
+
     /// The repo's Fixtures/wav, found from this file's location.
     static let fixtures = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()  // GemmaEngineTests
@@ -116,7 +124,7 @@ enum RealModel {
         settings.maxOutputTokens = maxOutputTokens
         return try await LiteRTGemmaModel.load(
             modelURL: try #require(url),
-            cacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("litert-cache"),
+            cacheDirectory: cache,
             settings: settings
         )
     }

@@ -22,13 +22,21 @@ import TranslatorCore
     )
 )
 struct TranslateAndSpeakTests {
+    /// This suite's own LiteRT-LM cache, about 850 MB, kept between runs so it's built
+    /// once. LiteRTGemmaModelTests has its own, since the two suites run at the same
+    /// time. It's under $TMPDIR when that's set: Foundation's `temporaryDirectory`
+    /// ignores it.
+    static let cache = (ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        ?? FileManager.default.temporaryDirectory)
+        .appendingPathComponent("litert-cache-TranslateAndSpeakTests")
+
     @Test func aSpokenEnglishPhraseComesOutAsSpokenSpanish() async throws {
         let environment = ProcessInfo.processInfo.environment
         var settings = LiteRTGemmaModel.Settings()
         settings.backend = .cpu
         let model = try await LiteRTGemmaModel.load(
             modelURL: URL(fileURLWithPath: NSString(string: environment["GEMMA_MODEL"]!).expandingTildeInPath),
-            cacheDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("litert-cache"),
+            cacheDirectory: Self.cache,
             settings: settings
         )
         let kokoro = URL(fileURLWithPath: NSString(string: environment["KOKORO_DIR"]!).expandingTildeInPath)
