@@ -52,11 +52,14 @@ struct LiteRTGemmaModelTests {
         let model = try await RealModel.load(maxOutputTokens: 1024)
         let wav = try RealModel.fixture("en-05")
         // Cancelled before generate() starts, so the cancel races the message being queued.
+        let earlyStart = ContinuousClock.now
         let early = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             try await model.generate(audioWAV: wav, systemPrompt: Self.longAnswer, userPrompt: "Begin.") { _ in }
         }
         await #expect(throws: CancellationError.self) { try await early.value }
+        // A lost cancel would generate all 1024 tokens before failing, about 30 s.
+        #expect(earlyStart.duration(to: .now) < .seconds(2))
         // Cancelled during prefill.
         for delay in [100, 300] {
             let generation = Task {
@@ -68,7 +71,7 @@ struct LiteRTGemmaModelTests {
             await #expect(throws: CancellationError.self) { try await generation.value }
             #expect(cancelledAt.duration(to: .now) < .seconds(2), "cancelled after \(delay) ms")
         }
-        // A cancel that didn't take would leave this phrase waiting behind the long answer.
+        // The engine is still usable after all those cancels.
         let parsed = try await RealModel.translateHotelPhrase(model)
         #expect(parsed.source.lowercased().contains("hotel"))
     }

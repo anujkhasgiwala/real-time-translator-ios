@@ -83,7 +83,8 @@ import Testing
         let lease = ConversationLease(Tracked { box.lease?.cancel(); log.append("freed") }, cancel: { _ in })
         box.lease = lease
         Task.detached { await lease.release() }
-        let deadline = ContinuousClock.now + .seconds(3)
+        // Generous, since other suites can pause the process at launch; a deadlock never resolves.
+        let deadline = ContinuousClock.now + .seconds(10)
         while log.entries.isEmpty, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(5))
         }

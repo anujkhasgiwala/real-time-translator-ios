@@ -77,10 +77,13 @@ final class ConversationLease<Object: AnyObject & Sendable>: @unchecked Sendable
         // LiteRT-LM's callback, the engine stalls.
         Logger(subsystem: "TranslatorEngines", category: "GemmaEngine")
             .fault("A conversation was still shared when its release timed out")
-        _ = lock.withLock { () -> Object? in
+        let dropped = lock.withLock { () -> Object? in
             defer { object = nil }
-            return object  // dropped after the unlock
+            return object
         }
+        // Freed here, after the unlock. A discarded `_ =` result would let the optimizer
+        // free it inside the lock instead.
+        withExtendedLifetime(dropped) {}
     }
 
     /// Frees the object if nothing else holds it, and says whether it did. It's taken
@@ -91,6 +94,6 @@ final class ConversationLease<Object: AnyObject & Sendable>: @unchecked Sendable
             defer { object = nil }
             return .some(object)
         }
-        return taken != nil
+        return withExtendedLifetime(taken) { taken != nil }  // freed after the unlock, even at -O
     }
 }
