@@ -150,6 +150,62 @@ import Testing
         }
         #expect(ModelCatalog.kokoro.files.map(\.name) == ["model.onnx", "voices.bin", "tokens.txt"])
     }
+
+    /// Synchronous on purpose: memory that's only freed when the job ends shows up
+    /// as growth here.
+    @Test func hashingAFileDoesNotHoldItInMemory() throws {
+        let size = 256 * 1024 * 1024
+        let url = try sparseFile(bytes: size)
+
+        let before = physicalFootprint()
+        let hash = try ModelStore.sha256(of: url)
+        let growth = physicalFootprint() - before
+
+        #expect(hash == sha256OfZeros(count: size))
+        #expect(growth < 64 * 1024 * 1024, "hashing 256 MiB grew the footprint by \(growth / 1_048_576) MiB")
+    }
+
+    @Test func hashingStopsWhenCancelled() async throws {
+        let url = try sparseFile(bytes: 64 * 1024 * 1024)
+        let hashing = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try ModelStore.sha256(of: url)
+        }
+        await #expect(throws: CancellationError.self) { try await hashing.value }
+    }
+
+    /// A file of zeros that takes no disk space.
+    private func sparseFile(bytes: Int) throws -> URL {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("sparse.bin")
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.truncate(atOffset: UInt64(bytes))
+        return url
+    }
+
+    private func sha256OfZeros(count: Int) -> String {
+        var hasher = SHA256()
+        let mebibyte = Data(count: 1024 * 1024)
+        for _ in 0..<(count / mebibyte.count) {
+            hasher.update(data: mebibyte)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// The process's physical footprint: the figure iOS holds against an app's memory limit.
+func physicalFootprint() -> Int64 {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.stride / MemoryLayout<integer_t>.stride)
+    let status = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+        }
+    }
+    precondition(status == KERN_SUCCESS, "task_info failed: \(status)")
+    return Int64(info.phys_footprint)
 }
 
 /// Serves canned files on a fake host, with Range support and scripted failures.

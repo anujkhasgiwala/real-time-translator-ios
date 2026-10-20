@@ -154,15 +154,37 @@ public actor ModelStore {
         return (attributes?[.size] as? NSNumber)?.int64Value
     }
 
+    /// Hashes the file in 4 MB chunks, read with read(2) into one reused buffer, and
+    /// stops between chunks when the task is cancelled, since gigabytes take seconds.
+    ///
+    /// Not `FileHandle.read(upToCount:)`: each chunk it returns is autoreleased, and
+    /// nothing is freed until the synchronous job ends. Hashing 2 GiB that way peaked
+    /// at 2 GB of memory, enough to get the app killed on the phone.
     static func sha256(of url: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
+        let descriptor = open(url.path, O_RDONLY)
+        guard descriptor >= 0 else { throw POSIXError.current }
+        defer { close(descriptor) }
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: 4 * 1024 * 1024, alignment: 16)
+        defer { buffer.deallocate() }
+
         var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 4 * 1024 * 1024), !chunk.isEmpty {
-            hasher.update(data: chunk)
+        while true {
+            try Task.checkCancellation()
+            let count = read(descriptor, buffer.baseAddress, buffer.count)
+            if count == 0 { break }
+            guard count > 0 else {
+                if errno == EINTR { continue }
+                throw POSIXError.current
+            }
+            hasher.update(bufferPointer: UnsafeRawBufferPointer(rebasing: buffer[..<count]))
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
+}
+
+extension POSIXError {
+    /// The error in `errno`.
+    static var current: POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 }
 
 /// One HTTP request whose body is appended to a file as it arrives.
