@@ -2,14 +2,20 @@ import CryptoKit
 import Foundation
 @testable import ModelStore
 
-/// A "<prefix>-<UUID>" directory under the system temp dir, removed when the test
-/// that made it ends: Swift Testing makes a suite instance per test and drops it
+/// A "<prefix>-<UUID>" directory under the temp dir, removed when the test that
+/// made it ends: Swift Testing makes a suite instance per test and drops it
 /// afterwards, and this goes with it.
+///
+/// The temp dir is $TMPDIR when it's set, so a run can be pointed at a private
+/// one and checked for leftovers. Foundation's `temporaryDirectory` ignores
+/// $TMPDIR on macOS 26 and always gives the system's.
 final class TemporaryDirectory: Sendable {
     let url: URL
 
     init(_ prefix: String) {
-        url = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        let base = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? FileManager.default.temporaryDirectory
+        url = base.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
     }
 
     deinit {
