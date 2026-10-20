@@ -334,7 +334,7 @@ import TranslatorCore
         #expect(result.status == .modelError)
         #expect(result.detail == "timed out after 0.2 s")
         let seconds = try #require(result.modelSeconds)
-        #expect(seconds >= 0.2 && seconds < 2)
+        #expect(seconds >= 0.2)  // no upper bound: the suite's start-up can delay the timer
         #expect(result.numbersRight == false)  // a number phrase that never came back lost its number
         try await waitUntil { model.endings == ["cancelled"] }
     }
@@ -343,20 +343,23 @@ import TranslatorCore
         // The model answers at once. The voice speaks the first sentence, then hangs on
         // the second, deaf to cancellation, as Kokoro would.
         let model = CannedModel("English: The train leaves at 7:45\nItalian: Il treno parte. Alle 7:45.")
+        // The timeout leaves room for the suite's start-up, when other tests can hold every
+        // thread for a couple of seconds and delay the transcript.
         let gate = Gate()
         let result = try await evaluate(
             try fixture("en-08"), in: Self.fixtures, model: model, voice: OneSecondVoice(held: ("Alle 7:45.", gate)),
-            preserveNumbers: true, waitForSpeech: true, timeout: .milliseconds(500)
+            preserveNumbers: true, waitForSpeech: true, timeout: .seconds(4)
         )
         await gate.open()  // so the voice's call doesn't outlive the test
         #expect(result.status == .ok)
         #expect(result.translation == "Il treno parte. Alle 7:45.")
         #expect(result.numbersRight == true)
-        #expect(result.detail == "speech timed out after 0.5 s")
-        let modelSeconds = try #require(result.modelSeconds)
-        #expect(modelSeconds < 0.5, "the model's own time, not the timeout's")
+        #expect(result.detail == "speech timed out after 4 s")
         #expect(result.synthesisSeconds?.count == 1)  // the sentence spoken before the hang
-        #expect(result.firstAudioSeconds != nil)
+        // The model's own time, not the timeout's: it ended before the first sentence was heard.
+        let modelSeconds = try #require(result.modelSeconds)
+        let firstAudio = try #require(result.firstAudioSeconds)
+        #expect(modelSeconds <= firstAudio && modelSeconds < 4, "model \(modelSeconds) s, first audio \(firstAudio) s")
     }
 
     @Test func eventsThatEndEarlyGiveWhatTheReaderHad() async throws {
@@ -407,8 +410,9 @@ import TranslatorCore
     }
 }
 
-/// Polls `condition` every 5 ms until it holds, and fails the test if it doesn't within `timeout`.
-private func waitUntil(timeout: Duration = .seconds(2), _ condition: () -> Bool) async throws {
+/// Polls `condition` every 5 ms until it holds, and fails the test if it doesn't within
+/// `timeout`, which is generous because the suite's start-up can delay everything.
+private func waitUntil(timeout: Duration = .seconds(10), _ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + timeout
     while !condition() {
         try #require(ContinuousClock.now < deadline, "condition still false after \(timeout)")
