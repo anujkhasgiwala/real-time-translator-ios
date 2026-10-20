@@ -21,7 +21,10 @@ case $# in
   2) [[ $2 == --espeak-only ]] || usage; ESPEAK_ONLY=true ;;
   *) usage ;;
 esac
-[[ -n $1 ]] || usage  # else it downloads everything, then fails to make ""
+# An empty destination, or one that looks like an option (--help, or --espeak-only
+# with the folder forgotten), would download everything and then fail to make it.
+# Name such a folder ./-dir.
+[[ -n $1 && $1 != -* ]] || usage
 DEST=$1
 API="https://huggingface.co/api/models/$REPO/tree/$REV"
 BASE="https://huggingface.co/$REPO/resolve/$REV"
