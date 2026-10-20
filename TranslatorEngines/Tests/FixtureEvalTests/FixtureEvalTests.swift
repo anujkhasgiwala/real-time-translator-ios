@@ -27,9 +27,29 @@ import TranslatorCore
         #expect(numbersRight(translation: "The train leaves at seven fifteen.", accepted: time) == false)
     }
 
+    @Test func normalizingKeepsDevanagariVowelSignsAndViramas() {
+        // hi-08: "ट्रेन" has a virama and a vowel sign, "निकलती" two spacing vowel signs.
+        // The danda (।) is punctuation.
+        #expect(normalized("ट्रेन 7:45 बजे निकलती है।") == "ट्रेन 7:45 बजे निकलती है")
+    }
+
+    @Test func aDigitAndALetterAreSplitEitherWayRound() {
+        #expect(normalized("7:45am") == "7:45 am")
+        #expect(normalized("at7:45") == "at 7:45")
+        #expect(normalized("बजे7:45") == "बजे 7:45")  // after a vowel sign too
+        #expect(numbersRight(translation: "The train leaves at 7:45am.", accepted: ["7:45"]) == true)
+    }
+
     @Test func numbersMatchWholeWordsOnly() {
         #expect(numbersRight(translation: "Cuesta 250 dólares.", accepted: ["25", "veinticinco"]) == false)
         #expect(numbersRight(translation: "Cuesta $25.", accepted: ["25", "veinticinco"]) == true)
+    }
+
+    /// The documented limit: punctuation inside a number splits it, grouping included.
+    @Test func digitGroupingSplitsANumber() {
+        #expect(normalized("25,000") == "25 000")
+        #expect(numbersRight(translation: "It costs 25,000 dollars.", accepted: ["25"]) == true)
+        #expect(numbersRight(translation: "Cuesta 25,00 €.", accepted: ["25"]) == true)
     }
 
     @Test func aPhraseWithoutANumberIsNotScored() {
@@ -60,6 +80,8 @@ import TranslatorCore
         changed.numbersRight = false
 
         let lines = summary(of: [kept, refused, garbled, changed])
+        #expect(lines[0].hasSuffix("  model"), "\(lines[0])")  // the model's time, not the phrase's
+        #expect(!lines[0].contains("total"))
         let english = lines[1]
         #expect(english.hasPrefix("English"))
         for cell in ["3/3", "2/3", "0.83", "1/2", "0.50 s", "1.00 s"] {
@@ -67,6 +89,7 @@ import TranslatorCore
         }
         #expect(lines[2].hasPrefix("Spanish") && lines[2].contains("0/1"))
         #expect(lines[3].hasPrefix("All") && lines[3].contains("3/4") && lines[3].contains("2/4"))
+        #expect(lines.contains("Number phrases (✓ number kept, ✗ number lost or changed)"))
         #expect(lines.contains { $0.hasPrefix("  en-08  1/2 right") })
         #expect(lines.contains { $0 == "      ✓ 1× \"Il treno parte alle 7:45.\"" })
         #expect(lines.contains { $0 == "      ✗ 1× \"Il treno parte alle sette e quindici.\"" })
@@ -74,6 +97,60 @@ import TranslatorCore
         #expect(problems.contains { $0.contains("en-01") })
         #expect(problems.contains { $0.contains("es-01") })
         #expect(!problems.contains { $0.contains("en-08") })
+    }
+}
+
+@Suite struct ResultLineTests {
+    @Test func aLineEndsWithItsLastField() {
+        var silent = FixtureResult(id: "es-02", language: "Spanish", target: "Hindi", said: "¿Dónde está el baño?", status: .noSpeech)
+        #expect(silent.line == "es-02  no-speech")
+        silent.modelSeconds = 1.2
+        #expect(silent.line.hasSuffix("no-speech        1.20 s"), "\(silent.line)")
+        var garbled = FixtureResult(id: "es-01", language: "Spanish", target: "English", said: "Mucho gusto.", status: .unintelligible)
+        garbled.detail = "hmm \"what\""
+        #expect(garbled.line.hasSuffix("  \"hmm \\\"what\\\"\""), "\(garbled.line)")
+    }
+}
+
+@Suite struct RunRecordTests {
+    /// tools/mac-eval/tally_numbers.py reads these keys and status strings.
+    @Test func theJSONKeepsWhatTheTallyScriptReads() throws {
+        var kept = FixtureResult(id: "en-08", language: "English", target: "Italian", said: "The train leaves at 7:45.", status: .ok)
+        kept.translation = "Il treno parte alle 7:45."
+        let silent = FixtureResult(id: "en-09", language: "English", target: "Spanish", said: "It costs 25 dollars.", status: .noSpeech)
+        var failed = FixtureResult(id: "es-08", language: "Spanish", target: "English", said: "El tren sale a las 7:45.", status: .modelError)
+        failed.detail = "timed out after 60 s"
+        let record = RunRecord(
+            environment: RunEnvironment(date: "2026-10-19T14:30:00-07:00", device: "Mac14,6", os: "Version 26.6.2 (Build 25G83)"),
+            model: "gemma-4-E2B-it.litertlm",
+            backend: "cpu",
+            activation: "automatic",
+            prompt: "numbers",
+            order: "text-first",
+            seed: nil,
+            voice: "none",
+            loadSeconds: 3.5,
+            results: [kept, silent, failed]
+        )
+        let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+        #expect(json["model"] as? String == "gemma-4-E2B-it.litertlm")
+        #expect(json["prompt"] as? String == "numbers")
+        let results = try #require(json["results"] as? [[String: Any]])
+        #expect(results.map { $0["id"] as? String } == ["en-08", "en-09", "es-08"])
+        #expect(results[0]["translation"] as? String == "Il treno parte alle 7:45.")
+        #expect(results.map { $0["status"] as? String } == ["ok", "no-speech", "model-error"])
+        #expect(json["date"] as? String == "2026-10-19T14:30:00-07:00")
+        #expect(json["device"] as? String == "Mac14,6")
+        #expect(json["os"] as? String == "Version 26.6.2 (Build 25G83)")
+    }
+
+    @Test func theEnvironmentSaysWhenAndOnWhatItRan() throws {
+        let environment = RunEnvironment.current()
+        #expect(ISO8601DateFormatter().date(from: environment.date) != nil, "\(environment.date)")
+        #if os(macOS)
+        #expect(environment.device.contains("Mac"), "\(environment.device)")  // e.g. Mac14,6, not arm64
+        #endif
+        #expect(environment.os.contains("Version"), "\(environment.os)")
     }
 }
 

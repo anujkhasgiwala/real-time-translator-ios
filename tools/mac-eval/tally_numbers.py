@@ -3,17 +3,51 @@
 Usage: tally_numbers.py <fixtures.json> <engine-eval.json>...
 
 A translation counts as right when it contains one of the fixture's accepted
-renderings ("numbers") as whole words, after lowercasing and turning punctuation
-and symbols, except ":", into spaces.
+renderings ("numbers") as whole words, after the same normalizing as FixtureEval's
+`normalized`:
+- lowercase;
+- punctuation and symbols, except ":", turned into spaces;
+- a space between a digit and a letter, either way round, so "7:45am" reads
+  "7:45 am". A combining mark goes with the character before it.
+
+"25" doesn't match "250", but "25,000" does contain "25": punctuation splits a
+number, which keeps "25,00 €" matching "25". A row without a translation (no
+speech, a model error) counts as not right, as in engine-eval's report.
+
+One known difference, in text the model doesn't produce: a combining mark right
+after a space is dropped by the Swift version, which splits on whole characters,
+and kept here.
 """
 import json
 import sys
 import unicodedata
 
 
+def kind(c):
+    """How normalized treats a character, by its Unicode general category."""
+    category = unicodedata.category(c)
+    if category == "Nd":
+        return "digit"
+    if category[0] == "L":
+        return "letter"
+    if category[0] == "M":
+        return "mark"
+    if category[0] in "PS" and c != ":":
+        return "separator"
+    return "other"
+
+
 def normalized(text):
-    chars = (" " if unicodedata.category(c)[0] in "PS" and c != ":" else c for c in text.lower())
-    return " ".join("".join(chars).split())
+    out, previous = [], "other"
+    for c in text.lower():
+        k = kind(c)
+        if k == "mark":
+            k = previous
+        elif {previous, k} == {"digit", "letter"}:
+            out.append(" ")
+        out.append(" " if k == "separator" else c)
+        previous = k
+    return " ".join("".join(out).split())
 
 
 def numbers_right(translation, accepted):

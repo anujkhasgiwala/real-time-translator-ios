@@ -29,6 +29,7 @@ struct EngineEval {
     }
 
     static func run(_ options: Options) async throws {
+        let environment = RunEnvironment.current()
         let fixtures = try Fixture.all(in: options.fixtures)
             .filter { options.only.isEmpty || options.only.contains($0.id) }
         guard !fixtures.isEmpty else { throw UsageError(message: "no fixtures match --only") }
@@ -79,6 +80,7 @@ struct EngineEval {
 
         if let out = options.out {
             let record = RunRecord(
+                environment: environment,
                 model: options.model.lastPathComponent,
                 backend: settings.backend.rawValue,
                 activation: settings.activation.rawValue,
