@@ -264,6 +264,22 @@ import Testing
         }
     }
 
+    @Test func aDownloadInACancelledTaskThrowsBeforeTouchingAnything() async throws {
+        let (file, _) = StubServer.file("model.bin")
+        let store = makeStore()
+        let reports = ProgressLog()
+
+        let download = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await store.download(ModelPack(id: "test", files: [file])) { reports.append($0) }
+        }
+
+        await #expect(throws: CancellationError.self) { try await download.value }
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+        #expect(reports.all.isEmpty)
+        #expect(StubServer.requests(for: file.url).isEmpty)
+    }
+
     @Test func refusesToStartWithoutRoomForTheRestPlusAMargin() async throws {
         let (file, _) = StubServer.file("model.bin")
         let store = makeStore(availableSpace: file.size + ModelStore.spaceMargin - 1)

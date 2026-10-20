@@ -85,9 +85,13 @@ public actor ModelStore {
         _ pack: ModelPack,
         progress: @escaping @Sendable (DownloadProgress) -> Void = { _ in }
     ) async throws {
+        // A cancelled caller touches nothing: no folders, no start report. Checked
+        // again after a delete, which can take a moment.
+        try Task.checkCancellation()
         while let deletion = deletions[pack.id] {
             _ = await deletion.result
         }
+        try Task.checkCancellation()
         let deletionCount = deletionCounts[pack.id, default: 0]
         try prepareDirectory()
         try FileManager.default.createDirectory(at: folder(for: pack), withIntermediateDirectories: true)
