@@ -23,6 +23,9 @@ public enum KokoroError: Error, Equatable {
 /// - **One engine for all languages.** The engine is created with `lang: "en-us"`.
 ///   Each call picks its espeak-ng language and Kokoro speaker through `extra["lang"]`
 ///   and `sid`.
+/// - **Long text is spoken in pieces.** sherpa-onnx ends the process on a long run of
+///   words with no sentence punctuation, so text over `maxPieceLength` characters is
+///   split and the audio joined. A normal sentence goes through whole, in one call.
 /// - **Synthesis runs on its own serial queue.** It's synchronous and takes about a
 ///   second per sentence, so it stays off the caller's executor, one sentence at a time.
 public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
@@ -86,22 +89,86 @@ public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
 
     public func synthesize(_ text: String, language: Language) async throws -> SynthesizedAudio {
         guard let voice = Self.voices[language] else { throw KokoroError.noAudio }
+        let pieces = Self.pieces(of: text)
         return try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
-                let generated = autoreleasepool {
-                    tts.generateWithConfig(
-                        text: text,
-                        config: SherpaOnnxGenerationConfigSwift(speed: 1.0, sid: voice.speaker, extra: ["lang": voice.language]),
-                        callback: nil,
-                        arg: nil
-                    )
-                }
-                guard generated.audio != nil, generated.n > 0 else {
-                    continuation.resume(throwing: KokoroError.noAudio)
-                    return
-                }
-                continuation.resume(returning: SynthesizedAudio(samples: generated.samples, sampleRate: Int(generated.sampleRate)))
+                continuation.resume(with: Result { try speak(pieces, voice: voice) })
             }
         }
     }
+
+    /// Speaks the pieces in order and joins their samples. Runs on `queue`.
+    private func speak(_ pieces: [String], voice: Voice) throws -> SynthesizedAudio {
+        var samples: [Float] = []
+        var sampleRate = 0
+        for piece in pieces {
+            let generated = autoreleasepool {
+                tts.generateWithConfig(
+                    text: piece,
+                    config: SherpaOnnxGenerationConfigSwift(speed: 1.0, sid: voice.speaker, extra: ["lang": voice.language]),
+                    callback: nil,
+                    arg: nil
+                )
+            }
+            guard generated.audio != nil, generated.n > 0 else { throw KokoroError.noAudio }
+            sampleRate = Int(generated.sampleRate)
+            samples += generated.samples
+        }
+        guard !samples.isEmpty else { throw KokoroError.noAudio }
+        return SynthesizedAudio(samples: samples, sampleRate: sampleRate)
+    }
+
+    /// The most characters sent to sherpa-onnx in one call. Longer text is spoken in pieces.
+    ///
+    /// sherpa-onnx 1.13.8 turns text into phonemes and cuts them into chunks of at most
+    /// 509 tokens, then merges a last chunk of fewer than 5 tokens into the one before it
+    /// without checking the size. A merged chunk of 510 tokens or more is more than the
+    /// model takes (`style_dim=510,1,256`), and `OfflineTtsKokoroModel::Run` ends the
+    /// process: `if (len >= dim0) SHERPA_ONNX_EXIT(-1)`, after it logs "Bad things
+    /// happened! 510 vs 510". The pipeline already splits at sentence ends, so only
+    /// run-on text gets there, with hundreds of characters and no `.!?`.
+    ///
+    /// 150 is a heuristic, not a guarantee. A character is about one token in English,
+    /// Spanish, French and Italian, about two in Hindi, and three or four in digits, which
+    /// are spoken as words. So it leaves a wide margin for ordinary text in every language,
+    /// but not for a long run of numbers.
+    static let maxPieceLength = 150
+
+    /// Splits `text` into pieces of at most `limit` characters, to be spoken in order.
+    ///
+    /// Text within the limit, the normal case, comes back unchanged as one piece. Longer
+    /// text breaks after the last `,`, `;` or `:` that fits, which keeps the mark, and so
+    /// the pause, with the piece before it. Failing that, it breaks at the last space that
+    /// fits, and failing that, inside a word that's longer than `limit`. Pieces are trimmed,
+    /// so none is empty. A mark counts only before whitespace, so "10:30" and "1,000" stay whole.
+    static func pieces(of text: String, limit: Int = maxPieceLength) -> [String] {
+        precondition(limit > 0, "a piece needs room for at least one character")
+        let characters = Array(text)
+        guard characters.count > limit else { return [text] }
+
+        var pieces: [String] = []
+        var start = 0
+        while true {
+            while start < characters.count, characters[start].isWhitespace { start += 1 }
+            guard start < characters.count else { return pieces }
+            let end = characters.count - start <= limit
+                ? characters.count
+                : breakPoint(in: characters, from: start, limit: limit)
+            var last = end
+            while characters[last - 1].isWhitespace { last -= 1 }
+            pieces.append(String(characters[start..<last]))
+            start = end
+        }
+    }
+
+    /// Where the piece that begins at `start` ends, when more than `limit` characters remain.
+    private static func breakPoint(in characters: [Character], from start: Int, limit: Int) -> Int {
+        // A piece of exactly `limit` characters fits, so the whitespace it breaks at can be
+        // the one right after it.
+        let candidates = (start + 1)...(start + limit)
+        let clause = candidates.last { characters[$0].isWhitespace && clauseMarks.contains(characters[$0 - 1]) }
+        return clause ?? candidates.last { characters[$0].isWhitespace } ?? start + limit
+    }
+
+    private static let clauseMarks: Set<Character> = [",", ";", ":"]
 }
