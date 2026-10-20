@@ -146,7 +146,7 @@ All downloads come from Hugging Face at a pinned commit, so the files can't chan
 | Kokoro `model.onnx` (fp32), `voices.bin`, `tokens.txt` | `csukuangfj/kokoro-multi-lang-v1_0` (Apache-2.0) | 325,560,556 + 28,200,960 + 687 |
 
 - **Bundled data:** Kokoro's phonemizer data (`espeak-ng-data/`, 18 MB, 355 files) ships inside the app as a folder reference. It's fetched by `scripts/fetch-kokoro.sh Vendor --espeak-only` from the same pinned Kokoro repo.
-- **Download:** the Setup screen downloads the files on first launch into `Application Support/Models`.
+- **Download:** the Setup screen downloads the files on first launch into `Application Support/Models/<pack id>/`, one folder per pack (`gemma-4-E2B/`, `kokoro-multi-lang-v1_0/`), so packs can share file names and deleting a pack removes its folder. LiteRT-LM's cache belongs inside the Gemma pack's folder too (for example `Models/gemma-4-E2B/litert-cache/`), so it goes when the model does. The app keeps one `ModelStore` for that directory.
 - **Storage:** that folder is excluded from backup. The files survive reinstalls from Xcode and are removed when the app is deleted.
 - **Download safety:** a free-space check runs first, downloads resume after interruptions, and each file's size and SHA-256 are checked against values pinned in the app. sherpa-onnx aborts the whole process on a bad model file instead of throwing, so nothing is loaded until it has passed the check.
 - **First Gemma load:** LiteRT-LM builds its GPU cache (about 2 minutes, once). The cache sits next to the model, and Setup shows "Preparing model…" meanwhile.
