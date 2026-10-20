@@ -102,7 +102,10 @@ public struct RunRecord: Codable, Sendable {
     public let order: String
     public let seed: Int32?
     public let voice: String
+    /// Loading the model.
     public let loadSeconds: Double
+    /// Starting the voice, when one ran.
+    public let voiceLoadSeconds: Double?
     public let results: [FixtureResult]
 
     public init(
@@ -115,6 +118,7 @@ public struct RunRecord: Codable, Sendable {
         seed: Int32?,
         voice: String,
         loadSeconds: Double,
+        voiceLoadSeconds: Double?,
         results: [FixtureResult]
     ) {
         self.date = environment.date
@@ -128,6 +132,7 @@ public struct RunRecord: Codable, Sendable {
         self.seed = seed
         self.voice = voice
         self.loadSeconds = loadSeconds
+        self.voiceLoadSeconds = voiceLoadSeconds
         self.results = results
     }
 }

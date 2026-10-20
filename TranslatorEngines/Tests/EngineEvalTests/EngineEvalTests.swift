@@ -120,4 +120,36 @@ private let repoFixtures = URL(fileURLWithPath: #filePath)
             """.utf8))
         #expect(throws: FixtureEvalError.self) { try EngineEval.checkBeforeLoading(fixtures + [unrecorded], options) }
     }
+
+    @Test func aKokoroDirectoryMissingItsFilesIsFoundBeforeTheModelLoads() throws {
+        let fixtures = try Fixture.all(in: repoFixtures)
+        var options = try Options.parse(["--model", "m", "--fixtures", repoFixtures.path])
+        let kokoro = FileManager.default.temporaryDirectory.appendingPathComponent("engine-eval-kokoro-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: kokoro) }
+
+        options.kokoro = kokoro
+        var error = #expect(throws: RunError.self) { try EngineEval.checkBeforeLoading(fixtures, options) }
+        #expect(error?.description == "--kokoro: there's no directory \(kokoro.path)")
+
+        try FileManager.default.createDirectory(at: kokoro.appendingPathComponent("espeak-ng-data"), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: kokoro.appendingPathComponent("model.onnx").path, contents: Data())
+        error = #expect(throws: RunError.self) { try EngineEval.checkBeforeLoading(fixtures, options) }
+        #expect(error?.description == "--kokoro: \(kokoro.appendingPathComponent("voices.bin").path) is missing")
+
+        for name in ["voices.bin", "tokens.txt"] {
+            FileManager.default.createFile(atPath: kokoro.appendingPathComponent(name).path, contents: Data())
+        }
+        try EngineEval.checkBeforeLoading(fixtures, options)  // sizes are the voice's own check
+    }
+}
+
+@Suite struct HeaderTests {
+    @Test func theModelsAndTheVoicesLoadTimesShowApart() throws {
+        let spoken = try Options.parse(["--model", "m.litertlm", "--fixtures", "f", "--kokoro", "k"])
+        let header = EngineEval.header(spoken, modelLoadSeconds: 1.23, voiceLoadSeconds: 0.4)
+        #expect(header.hasPrefix("m.litertlm  backend=cpu  "), "\(header)")
+        #expect(header.hasSuffix("voice=kokoro  model load 1.2 s  voice load 0.4 s"), "\(header)")
+        let silent = try Options.parse(["--model", "m.litertlm", "--fixtures", "f"])
+        #expect(EngineEval.header(silent, modelLoadSeconds: 1.23, voiceLoadSeconds: nil).hasSuffix("voice=none  model load 1.2 s"))
+    }
 }

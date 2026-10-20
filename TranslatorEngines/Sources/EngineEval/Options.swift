@@ -129,6 +129,13 @@ struct Options {
         )
     }
 
+    /// The prompt, as the header and the record name it.
+    var promptName: String { preserveNumbers ? "numbers" : "svc" }
+    /// The order of the user message's parts, as the header and the record name it.
+    var orderName: String { settings.audioFirst ? "audio-first" : "text-first" }
+    /// The voice, as the header and the record name it.
+    var voiceName: String { kokoro == nil ? "none" : "kokoro" }
+
     /// The fixtures to run, in file order: all of them, or the ones --only names. An id
     /// that isn't in fixtures.json is a usage error, so a typo can't quietly shrink the run.
     func selectedFixtures(from all: [Fixture]) throws -> [Fixture] {

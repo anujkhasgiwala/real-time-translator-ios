@@ -43,21 +43,19 @@ struct EngineEval {
         try checkBeforeLoading(fixtures, options)
 
         let settings = options.settings
-        let loadStart = ContinuousClock.now
+        let modelStart = ContinuousClock.now
         let model = try await LiteRTGemmaModel.load(modelURL: options.model, cacheDirectory: options.cache, settings: settings)
+        let modelLoadSeconds = elapsedSeconds(since: modelStart)
         let voice: any SpeechSynthesizer
+        var voiceLoadSeconds: Double?
         if let kokoro = options.kokoro {
+            let voiceStart = ContinuousClock.now
             voice = try SherpaKokoroVoice(modelDirectory: kokoro, espeakData: kokoro.appendingPathComponent("espeak-ng-data"))
+            voiceLoadSeconds = elapsedSeconds(since: voiceStart)
         } else {
             voice = SilentVoice()
         }
-        let loadSeconds = elapsedSeconds(since: loadStart)
-        let prompt = options.preserveNumbers ? "numbers" : "svc"
-        let order = settings.audioFirst ? "audio-first" : "text-first"
-        let seed = settings.seed.map(String.init) ?? "fresh per phrase"
-        print("\(options.model.lastPathComponent)  backend=\(settings.backend.rawValue)  "
-            + "activation=\(settings.activation.rawValue)  prompt=\(prompt)  order=\(order)  "
-            + "seed=\(seed)  voice=\(options.kokoro == nil ? "none" : "kokoro")  load \(String(format: "%.1f", loadSeconds)) s")
+        print(header(options, modelLoadSeconds: modelLoadSeconds, voiceLoadSeconds: voiceLoadSeconds))
         if options.warmup {
             // A cold first phrase pages in the weights, which would skew a small run.
             let start = ContinuousClock.now
@@ -87,11 +85,12 @@ struct EngineEval {
                 model: options.model.lastPathComponent,
                 backend: settings.backend.rawValue,
                 activation: settings.activation.rawValue,
-                prompt: prompt,
-                order: order,
+                prompt: options.promptName,
+                order: options.orderName,
                 seed: settings.seed,
-                voice: options.kokoro == nil ? "none" : "kokoro",
-                loadSeconds: loadSeconds,
+                voice: options.voiceName,
+                loadSeconds: modelLoadSeconds,
+                voiceLoadSeconds: voiceLoadSeconds,
                 results: results
             )
             let encoder = JSONEncoder()
@@ -101,11 +100,34 @@ struct EngineEval {
         }
     }
 
+    /// The run's first line: the model, its settings, and the load times, the voice's
+    /// apart from the model's.
+    static func header(_ options: Options, modelLoadSeconds: Double, voiceLoadSeconds: Double?) -> String {
+        let settings = options.settings
+        var header = "\(options.model.lastPathComponent)  backend=\(settings.backend.rawValue)  "
+            + "activation=\(settings.activation.rawValue)  prompt=\(options.promptName)  order=\(options.orderName)  "
+            + "seed=\(settings.seed.map(String.init) ?? "fresh per phrase")  voice=\(options.voiceName)  "
+            + "model load \(String(format: "%.1f", modelLoadSeconds)) s"
+        if let voiceLoadSeconds {
+            header += "  voice load \(String(format: "%.1f", voiceLoadSeconds)) s"
+        }
+        return header
+    }
+
     /// Checks what would otherwise stop the run partway, before the model takes seconds to
-    /// load: every fixture can run, and --out names a file in a directory that exists.
+    /// load: every fixture can run, --kokoro has the voice's files, and --out names a file
+    /// in a directory that exists.
     static func checkBeforeLoading(_ fixtures: [Fixture], _ options: Options) throws {
         for fixture in fixtures {
             try fixture.validate(in: options.fixtures)
+        }
+        if let kokoro = options.kokoro {
+            guard isDirectory(kokoro) else { throw RunError("--kokoro: there's no directory \(kokoro.path)") }
+            // Only whether they're there: the voice checks their sizes when it starts.
+            for name in ["model.onnx", "voices.bin", "tokens.txt", "espeak-ng-data"] {
+                let file = kokoro.appendingPathComponent(name)
+                guard FileManager.default.fileExists(atPath: file.path) else { throw RunError("--kokoro: \(file.path) is missing") }
+            }
         }
         if let out = options.out {
             let directory = out.deletingLastPathComponent()

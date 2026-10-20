@@ -138,8 +138,9 @@ import TranslatorCore
             prompt: "numbers",
             order: "text-first",
             seed: nil,
-            voice: "none",
+            voice: "kokoro",
             loadSeconds: 3.5,
+            voiceLoadSeconds: 0.4,
             results: [kept, silent, failed]
         )
         let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
@@ -152,6 +153,9 @@ import TranslatorCore
         #expect(json["date"] as? String == "2026-10-19T14:30:00-07:00")
         #expect(json["device"] as? String == "Mac14,6")
         #expect(json["os"] as? String == "Version 26.6.2 (Build 25G83)")
+        // The model's load and the voice's start-up, apart.
+        #expect(json["loadSeconds"] as? Double == 3.5)
+        #expect(json["voiceLoadSeconds"] as? Double == 0.4)
     }
 
     @Test func theEnvironmentSaysWhenAndOnWhatItRan() throws {
