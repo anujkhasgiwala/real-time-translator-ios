@@ -1,6 +1,6 @@
 # App layer: notes for the plan
 
-Input for the app plan (audio, session, UI), collected from the TranslatorCore reviews. The spec stays the reference; these are the details the reviews turned up.
+Input for the app plan (audio, session, UI), collected from the TranslatorCore and engine reviews. The spec stays the reference; these are the details the reviews turned up.
 
 ## Session and pipeline
 
@@ -50,12 +50,27 @@ Keep consuming events and queue the buffers; the pipeline deliberately has no pa
 ## Engines
 
 - **Overlap across Stop and Start.** `stop()` returns before the engines are idle, so a quick Start can briefly run two pipelines' calls on one model. Both engines cope: Kokoro's adapter synthesizes on its own serial queue, and LiteRT-LM runs a second conversation's work after the first. The Gemma plan's `droppingTheStreamStopsLiteRT` test starts a phrase right after dropping one, which covers this.
+- **One Kokoro voice, shared.** espeak-ng starts once per process with the first voice's `espeakData` and ignores later paths, and each voice loads its own model of about 330 MB. Create one `SherpaKokoroVoice` and share it.
+- **Create the voice only from a ready pack.** sherpa-onnx ends the process on some bad files, such as a corrupt model of the right size, instead of throwing. Check `store.isReady(ModelCatalog.kokoro)` first, pass `store.folder(for: ModelCatalog.kokoro)`, and never create the voice while that pack is downloading or being deleted. An unchecked voice would crash every launch, before Setup could repair the files.
+- **Static frameworks.** `SherpaOnnxC.framework` (21 MB) and `onnxruntime.framework` (45 MB) are static. SwiftPM copies their bundles into the build products, so check that the app doesn't embed them under `Frameworks/`: they'd be dead weight there, and the App Store rejects them.
+- **A slow first resolve.** The first package resolve fetches about 900 MB of xcframeworks. About 650 MB is sherpa-onnx and onnxruntime-libs, which ship every variant, including the shared and visionOS builds. The other 250 MB is LiteRT-LM.
+
+## Setup (ModelStore)
+
+The spec's section 7 has the layout and the one-store rule. For the screen:
+
+- **Progress arrives off the main thread.** `download(_:progress:)` calls back on a background thread, one call at a time, and the download waits for each call. Hop to the main actor and return quickly. Show `.verifying(file:)` as its own step, since hashing 2.6 GB takes a while.
+- **Restarts are safe.** Callers that need the same file share one transfer. A cancelled caller stops waiting at once, but the transfer goes on while anyone waits, so a restarted `.task` or a Retry button rejoins it or resumes from the partial file.
+- **A stop is `CancellationError`,** never `URLError.cancelled`, and it's also what a download gets when its pack is deleted. Show it as stopped, not failed.
+- **Errors read as sentences.** `ModelStoreError` is a `LocalizedError`, so show `localizedDescription`. `URLError` and file system errors can come through too.
+- **`delete` is `async throws`.** It stops the pack's transfers and waits for them before removing anything.
 
 ## Diagnostics (FixtureEval)
 
-Left for the app plan from the FixtureEval review:
+For the Diagnostics screen, mostly from the FixtureEval review:
 
 - **A summary type for the UI.** `summary(of:)` returns only lines of text. Diagnostics needs a public per-language summary (parsed, valid, similarity, numbers, timings) to lay out itself.
 - **Namespacing.** FixtureEval's public free functions (`evaluate`, `summary`, `normalized`, `similarity`, and also `numbersRight` and `elapsedSeconds`) land in the app's global namespace. Put them under a type.
 - **The production configuration.** Give `evaluate` a `configure: (inout TranslationPipeline.Configuration) -> Void` parameter, so Diagnostics runs the pipeline as the session configures it.
 - **A testable `EngineEval.run`.** Inject the model, so `run` can be tested without Gemma.
+- **Number slips to watch.** E2B's known slips are times. English "7:45" becomes "sette e quindici" (7:15) in Italian, and without the numbers directive Hindi "7:45" became "seven thirty" (`docs/phase0-mac-results.md`). The report's "Number phrases" section checks them on the phone, as input to the choice between E2B and E4B.
