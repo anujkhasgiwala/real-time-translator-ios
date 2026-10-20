@@ -471,8 +471,10 @@ import Testing
     }
 
     /// Synchronous on purpose: memory that's only freed when the job ends shows up
-    /// as growth here.
-    @Test func hashingAFileDoesNotHoldItInMemory() throws {
+    /// as growth here. The footprint is the whole process's, so the test is off when
+    /// the model suites run: their loads, in parallel, add hundreds of megabytes.
+    @Test(.enabled(if: modelSuitesAreOff, "GEMMA_MODEL or KOKORO_DIR is set, and model loads would show as growth"))
+    func hashingAFileDoesNotHoldItInMemory() throws {
         let size = 256 * 1024 * 1024
         let url = try sparseFile(bytes: size)
 
@@ -695,6 +697,9 @@ final class Latch: @unchecked Sendable {
         if now { action() }
     }
 }
+
+/// Whether the suites that load Gemma or Kokoro are skipped in this run.
+let modelSuitesAreOff = ["GEMMA_MODEL", "KOKORO_DIR"].allSatisfy { ProcessInfo.processInfo.environment[$0] == nil }
 
 /// The process's physical footprint: the figure iOS holds against an app's memory limit.
 func physicalFootprint() -> Int64 {
