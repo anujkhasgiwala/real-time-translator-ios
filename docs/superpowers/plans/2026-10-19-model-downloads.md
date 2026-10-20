@@ -18,6 +18,17 @@
 
 **Prerequisite:** `docs/superpowers/plans/2026-10-19-gemma-engine-mac.md` is done, so the TranslatorEngines package and `scripts/test-engines.sh` exist.
 
+**Status:** Done. Both tasks have landed (83d89b3 and 2f8bad8), and two rounds of review follow-ups changed their code afterwards:
+- 3a19d91, where hashing reads through one reused 4 MB buffer instead of holding the whole file (2.6 GB for E2B), and stops when cancelled;
+- 0a8ea43 and 9f793e2, where each pack keeps its files in `Models/<pack id>/` and the spec says so;
+- ca881d2, 2c54fb2 and e10c578, where callers of one file share a transfer, `delete` stops every transfer in the pack's folder before it removes anything, and a cancelled caller touches nothing;
+- 8f77b6b, 82dea5c and 07fd662, where a download is verified before it takes the file's place, ranges and free space are checked, progress is an enum with a verifying phase, and errors read as sentences;
+- ac5bdae and 46f6902, where `fetch-kokoro.sh` fails on a failed listing or model file and on an empty destination;
+- 56a693a and 1d488a3, which split the sources and the tests into more files;
+- 2b9e101, e7df14e, f1d4a6f, 425f0cd and 86837f0, which harden the tests.
+
+The repo, not the code blocks below, is the reference for every file. Don't re-run a task: its "Create" steps would undo those follow-ups. The API changed too; `ModelStore`'s doc comment and the "Setup (ModelStore)" section of `docs/superpowers/notes/2026-10-19-app-layer-notes.md` describe it.
+
 ---
 
 ## Ground rules
