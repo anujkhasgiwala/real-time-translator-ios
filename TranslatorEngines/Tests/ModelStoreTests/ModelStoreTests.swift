@@ -3,7 +3,10 @@ import Foundation
 import Testing
 @testable import ModelStore
 
-@Suite struct ModelStoreTests {
+/// Several tests wait on paused stub responses, so the time limit turns a hang into
+/// a failure instead of a `swift test` that never ends.
+@Suite(.timeLimit(.minutes(1)))
+struct ModelStoreTests {
     private let temporary = TemporaryDirectory("ModelStoreTests")
     var directory: URL { temporary.url }
 
@@ -100,8 +103,7 @@ import Testing
         #expect(await store.isReady(pack))
     }
 
-    @Test(.timeLimit(.minutes(1)))
-    func aResponseLongerThanTheFileIsStoppedAndDiscarded() async throws {
+    @Test func aResponseLongerThanTheFileIsStoppedAndDiscarded() async throws {
         let paused = Latch()
         defer { paused.open() }
         let (file, body) = StubServer.file("model.bin")
