@@ -24,6 +24,11 @@ extension FixtureEvalError: CustomStringConvertible {
     }
 }
 
+/// The same sentence for the app, which shows `localizedDescription`.
+extension FixtureEvalError: LocalizedError {
+    public var errorDescription: String? { description }
+}
+
 /// Runs one fixture through a fresh `TranslationPipeline`, so no context carries
 /// over, and scores what comes back. engine-eval on the Mac and the app's
 /// Diagnostics screen both use this, so their numbers can be compared directly.

@@ -409,6 +409,19 @@ import TranslatorCore
         #expect(throws: FixtureEvalError.self) { try unrecorded.validate(in: Self.fixtures) }
         #expect("\(FixtureEvalError.unknownLanguage(fixture: "xx-01", language: "Klingon"))" == "xx-01: unknown language \"Klingon\"")
     }
+
+    /// The app shows `localizedDescription`, which would otherwise be a generic line.
+    @Test func errorsReadTheSameInTheApp() {
+        let errors: [FixtureEvalError] = [
+            .unknownLanguage(fixture: "xx-01", language: "Klingon"),
+            .sameLanguage(fixture: "en-01", language: "English"),
+            .unreadableRecording(fixture: "en-99", reason: "no such file"),
+            .noOutcome(fixture: "en-02"),
+        ]
+        for error in errors {
+            #expect(error.localizedDescription == error.description)
+        }
+    }
 }
 
 /// Polls `condition` every 5 ms until it holds, and fails the test if it doesn't within
