@@ -31,7 +31,15 @@
   - `KOKORO_DIR` points at a folder with `model.onnx`, `voices.bin`, `tokens.txt` and `espeak-ng-data/`. That is the layout `scripts/fetch-kokoro.sh <dir>` creates.
   - `GEMMA_MODEL` points at `gemma-4-E2B-it.litertlm`.
 - **sherpa-onnx traps this design handles:**
-  - **Bad files end the process.** A missing or corrupt model file makes sherpa-onnx end the process instead of returning an error, so `SherpaKokoroVoice` checks every file before creating the engine.
+  - **Some bad files end the process.**
+    - In 1.13.8 a missing `model.onnx`, `voices.bin` or `tokens.txt`, or a missing espeak-ng folder, is harmless. sherpa-onnx returns no engine, and `SherpaKokoroVoice` reports `engineFailed`.
+    - The real killers are a `model.onnx` that ONNX Runtime can't parse (an uncaught `Ort::Exception`), a `voices.bin` of the wrong size, and espeak-ng data that fails its version check.
+    - `SherpaKokoroVoice` checks that each file exists at its pinned size. That catches missing and truncated files only: a zero-filled `model.onnx` of exactly the right size passes and ends the process. So the model directory must be one that `ModelStore` has verified by size and SHA-256 (`isReady`).
+  - **Run-on text ends the process.**
+    - sherpa-onnx cuts a sentence's phonemes into chunks of at most 509 tokens. It then merges a last chunk of fewer than 5 tokens into the one before it, without checking the size.
+    - A merged chunk of 510 tokens or more hits `if (len >= dim0) SHERPA_ONNX_EXIT(-1)` in `OfflineTtsKokoroModel::Run`, and the process exits ("Bad things happened! 510 vs 510"). 465 characters with no `.!?` were enough.
+    - So `synthesize` splits text over 150 characters into pieces: after `,` `;` or `:`, else at a space, else inside a very long word. It speaks them in order and joins the audio. Short text goes through in one call.
+    - The limit is a heuristic. A character is about one token in English, Spanish, French and Italian, about two in Hindi, and three or four in digits.
   - **Short-lived C strings.** sherpa's Swift config holds C string pointers that last only until the autorelease pool drains. So the config is built and the engine created inside one `autoreleasepool`.
   - **Language codes:** the engine is created with `lang: "en-us"` (leaving it empty kills the process). Each call passes `extra["lang"]` and a speaker id. Don't use `"en"`, which means British English, or `"fr-fr"`, which produces no audio.
   - **Synthesis blocks.** It's synchronous, about a second per sentence on the Mac, so it runs on its own serial queue, never on the pipeline actor.

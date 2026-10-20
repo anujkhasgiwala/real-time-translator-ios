@@ -4,6 +4,10 @@ import Testing
 import TranslatorCore
 @testable import KokoroEngine
 
+/// What `init` checks before it hands the files to sherpa-onnx: that each exists at its
+/// pinned size. That catches missing and truncated files and nothing else. The files here
+/// are zero-filled, so a right-sized one passes; telling it from the real file takes the
+/// SHA-256 check in `ModelStore`.
 @Suite struct KokoroFileCheckTests {
     let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent("KokoroFileCheckTests-\(UUID().uuidString)")
@@ -31,7 +35,7 @@ import TranslatorCore
         #expect(voices[.italian] == .init(language: "it", speaker: 35))
     }
 
-    @Test func aMissingModelFileIsAnErrorNotACrash() {
+    @Test func aMissingModelFileIsReportedByName() {
         #expect(throws: KokoroError.missingFile("model.onnx")) {
             try SherpaKokoroVoice(modelDirectory: directory, espeakData: directory)
         }
@@ -45,6 +49,7 @@ import TranslatorCore
     }
 
     @Test func missingEspeakDataIsAnError() throws {
+        // Zero-filled files of the right size get past the size check, to the espeak-ng one.
         for file in ModelCatalog.kokoro.files {
             try makeFile(file.name, size: file.size)
         }

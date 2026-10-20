@@ -17,9 +17,15 @@ public enum KokoroError: Error, Equatable {
 /// Kokoro (kokoro-multi-lang-v1_0, fp32) through sherpa-onnx 1.13.8, as the
 /// pipeline's `SpeechSynthesizer`.
 ///
-/// - **Files are checked first.** sherpa-onnx ends the process on a missing or
-///   corrupt model file instead of returning an error, so `init` checks every file
-///   before creating the engine.
+/// - **`modelDirectory` must be a verified one.** Pass a directory that `ModelStore` has
+///   verified by size and SHA-256 (`isReady`). `init` only checks that each file exists
+///   at its pinned size, which catches missing and truncated files and nothing else. A
+///   corrupt file of the right size gets through, and sherpa-onnx 1.13.8 ends the process
+///   on some of those instead of returning an error: a `model.onnx` that ONNX Runtime
+///   can't parse (an uncaught `Ort::Exception`) and espeak-ng data that fails its version
+///   check. A `voices.bin` of the wrong size ends it too, but the size check stops that
+///   one. A missing file is no threat to the process: sherpa-onnx reports it, and `init`
+///   throws `engineFailed`.
 /// - **One engine for all languages.** The engine is created with `lang: "en-us"`.
 ///   Each call picks its espeak-ng language and Kokoro speaker through `extra["lang"]`
 ///   and `sid`.
@@ -51,8 +57,10 @@ public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
     private let queue = DispatchQueue(label: "SherpaKokoroVoice", qos: .userInitiated)
 
     /// - Parameters:
-    ///   - modelDirectory: holds `ModelCatalog.kokoro`'s files (model.onnx, voices.bin, tokens.txt).
-    ///   - espeakData: the espeak-ng-data folder, bundled with the app.
+    ///   - modelDirectory: holds `ModelCatalog.kokoro`'s files (model.onnx, voices.bin,
+    ///     tokens.txt), verified by `ModelStore`.
+    ///   - espeakData: the espeak-ng-data folder, bundled with the app. Only the four
+    ///     files espeak-ng can't start without are looked for, by name.
     public init(modelDirectory: URL, espeakData: URL, threads: Int = 2) throws {
         for file in ModelCatalog.kokoro.files {
             let path = modelDirectory.appendingPathComponent(file.name).path
