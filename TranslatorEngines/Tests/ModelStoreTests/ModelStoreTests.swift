@@ -50,22 +50,19 @@ import Testing
         #expect(try Data(contentsOf: store.location(of: file, in: pack)) == body)
     }
 
-    @Test(.timeLimit(.minutes(1)))
-    func anInterruptedDownloadKeepsWhatItGotAndResumesLater() async throws {
-        let seen = Latch()
-        defer { seen.open() }
-        // Drops the connection after 120,000 bytes, once the progress callback has seen
-        // them all, so they're on disk however URLSession schedules its deliveries.
-        // (Each delivery here is far more than the 1% that's always reported.)
-        let (file, body) = StubServer.file("model.bin", pauseAfter: 120_000, until: seen, thenFail: true)
+    @Test func anInterruptedDownloadKeepsWhatItGotAndResumesLater() async throws {
+        let written = Latch()
+        defer { written.open() }
+        // Drops the connection after 120,000 bytes, once they're all in the part, so
+        // the test doesn't depend on how URLSession hands them over.
+        let (file, body) = StubServer.file("model.bin", pauseAfter: 120_000, until: written, thenFail: true)
         let pack = ModelPack(id: "test", files: [file])
         let store = makeStore()
 
-        await #expect(throws: URLError.self) {
-            try await store.download(pack) { progress in
-                if case let .downloading(done, _) = progress, done >= 120_000 { seen.open() }
-            }
-        }
+        let download = Task { try await store.download(pack) }
+        try await eventually { size(of: part(of: file, in: pack)) == 120_000 }
+        written.open()
+        await #expect(throws: URLError.self) { try await download.value }
         #expect(try Data(contentsOf: part(of: file, in: pack)) == body.prefix(120_000))
 
         StubServer.serve(file.url, body: body)
