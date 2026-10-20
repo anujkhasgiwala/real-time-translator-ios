@@ -1,12 +1,15 @@
 import Foundation
+import GemmaEngine
+import KokoroEngine
 import Testing
 import TranslatorCore
-@testable import GemmaEngine
-@testable import KokoroEngine
 
 /// The whole phone flow on the Mac: a recorded phrase goes through the real
 /// pipeline, Gemma translates it and Kokoro speaks the translation. It also proves
 /// that LiteRT-LM and sherpa-onnx (with onnxruntime) can live in one process.
+///
+/// The imports aren't `@testable`, so it also proves that the engines' public API is
+/// all the app needs.
 ///
 ///     GEMMA_MODEL=~/models/gemma-4-E2B-it.litertlm KOKORO_DIR=~/models/kokoro scripts/test-engines.sh
 @Suite(
@@ -48,17 +51,17 @@ struct TranslateAndSpeakTests {
         var speech: [SpeechChunk] = []
         events: for await event in pipeline.events {
             switch event {
+            case .translating:
+                continue
             case .transcript(let entry):
                 transcript = entry
             case .speech(let chunk):
                 speech.append(chunk)
             case .speechDone:
                 break events
-            case .noSpeech, .unintelligible, .modelError, .fatal:
+            case .noSpeech, .unintelligible, .speechSkipped, .modelError, .fatal:
                 Issue.record("unexpected \(event)")
                 break events
-            default:
-                continue
             }
         }
         await pipeline.stop()

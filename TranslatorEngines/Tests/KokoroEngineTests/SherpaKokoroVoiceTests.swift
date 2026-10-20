@@ -8,12 +8,17 @@ import TranslatorCore
 /// pinned size. That catches missing and truncated files and nothing else. The files here
 /// are zero-filled, so a right-sized one passes; telling it from the real file takes the
 /// SHA-256 check in `ModelStore`.
-@Suite struct KokoroFileCheckTests {
+@Suite final class KokoroFileCheckTests {
     let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent("KokoroFileCheckTests-\(UUID().uuidString)")
 
     init() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    /// Swift Testing makes a new instance for each test and releases it when the test ends.
+    deinit {
+        try? FileManager.default.removeItem(at: directory)
     }
 
     /// A sparse file of the given size, so the real sizes cost no disk space.
@@ -169,7 +174,7 @@ import TranslatorCore
 /// tokens.txt and espeak-ng-data/, the layout `scripts/fetch-kokoro.sh <dir>` makes:
 ///
 ///     KOKORO_DIR=~/models/kokoro scripts/test-engines.sh
-@Suite(.serialized, .enabled(if: RealKokoro.directory != nil, "set KOKORO_DIR to the Kokoro files"))
+@Suite(.serialized, .timeLimit(.minutes(1)), .enabled(if: RealKokoro.directory != nil, "set KOKORO_DIR to the Kokoro files"))
 struct SherpaKokoroVoiceTests {
     @Test func speaksEveryLanguage() async throws {
         let voice = try RealKokoro.load()
