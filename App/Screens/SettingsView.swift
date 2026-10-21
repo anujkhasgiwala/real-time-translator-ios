@@ -1,0 +1,62 @@
+import SwiftUI
+
+/// The models and their storage, deleting them, and the phrase detector's threshold.
+struct SettingsView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var storage: [AppModel.StorageItem] = []
+    @State private var confirmsDelete = false
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section("Models") {
+                LabeledContent("Translation", value: "Gemma 4 E2B, on the GPU")
+                LabeledContent("Voice", value: "Kokoro")
+            }
+            Section {
+                ForEach(storage) { item in
+                    LabeledContent(item.name, value: Format.bytes(item.bytes))
+                }
+                Button("Delete Models", role: .destructive) {
+                    confirmsDelete = true
+                }
+            } header: {
+                Text("Storage")
+            } footer: {
+                Text("Deleting the models frees the space and goes back to the download screen.")
+            }
+            Section {
+                Slider(value: $model.micThreshold, in: AppModel.thresholdRange, step: 0.001) {
+                    Text("Threshold")
+                } minimumValueLabel: {
+                    Image(systemName: "speaker.wave.1")
+                } maximumValueLabel: {
+                    Image(systemName: "speaker.wave.3")
+                }
+                LabeledContent("Threshold", value: String(format: "%.3f", model.micThreshold))
+            } header: {
+                Text("Phrase detection")
+            } footer: {
+                Text("Sound at or above this level counts as speech. Lower it if quiet speech is missed, raise it if background noise starts phrases. It applies from the next Start.")
+            }
+        }
+        .navigationTitle("Settings")
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { dismiss() }
+            }
+        }
+        .task {
+            storage = await model.storageUsed()
+        }
+        .confirmationDialog("Delete the downloaded models?", isPresented: $confirmsDelete, titleVisibility: .visible) {
+            Button("Delete Models", role: .destructive) {
+                dismiss()
+                Task { await model.deleteModels() }
+            }
+        } message: {
+            Text("They take \(Format.bytes(storage.reduce(0) { $0 + $1.bytes })). Translator can't work until they're downloaded again.")
+        }
+    }
+}

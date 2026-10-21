@@ -1,0 +1,120 @@
+@preconcurrency import AVFoundation
+import SwiftUI
+import TranslatorCore
+#if os(iOS)
+import UIKit
+#endif
+
+/// Pick the languages, check the mic, and start.
+struct StartView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @State private var permission = AVAudioApplication.shared.recordPermission
+    @State private var showsSettings = false
+    @State private var isStarting = false
+
+    var body: some View {
+        @Bindable var model = model
+        NavigationStack {
+            Form {
+                Section("Translate") {
+                    Picker("From", selection: $model.sourceLanguage) {
+                        ForEach(Language.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    Button {
+                        model.direction = model.direction.reversed
+                    } label: {
+                        Label("Swap languages", systemImage: "arrow.up.arrow.down")
+                    }
+                    Picker("Into", selection: $model.targetLanguage) {
+                        ForEach(Language.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                }
+                Section("Microphone") {
+                    microphone
+                }
+            }
+            .navigationTitle("Translator")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showsSettings = true
+                    } label: {
+                        Label("Settings", systemImage: "gearshape")
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                startButton
+            }
+            .sheet(isPresented: $showsSettings) {
+                NavigationStack {
+                    SettingsView()
+                }
+            }
+            .alert("Translator couldn't start", isPresented: $model.showsStartError) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(model.startError ?? "")
+            }
+            .onChange(of: scenePhase) { _, phase in
+                // Back from Settings, where the mic may have been turned on.
+                if phase == .active {
+                    permission = AVAudioApplication.shared.recordPermission
+                }
+            }
+        }
+    }
+
+    private var startButton: some View {
+        Button {
+            Task { await start() }
+        } label: {
+            Text("Start")
+                .font(.headline)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(isStarting || permission == .denied)
+        .padding()
+    }
+
+    @ViewBuilder
+    private var microphone: some View {
+        switch permission {
+        case .granted:
+            Label("Translator can use the microphone", systemImage: "mic.fill")
+        case .denied:
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Microphone access is off", systemImage: "mic.slash.fill")
+                    .foregroundStyle(.red)
+                Text("Translator needs the microphone to hear the speaker. Turn it on in Settings → Privacy & Security → Microphone → Translator.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                #if os(iOS)
+                Button("Open Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        openURL(url)
+                    }
+                }
+                #endif
+            }
+        default:
+            Label("Translator asks for the microphone when you start", systemImage: "mic")
+        }
+    }
+
+    private func start() async {
+        isStarting = true
+        defer { isStarting = false }
+        if permission != .granted {
+            // Asks the first time; after a denial it just says no.
+            _ = await AVAudioApplication.requestRecordPermission()
+            permission = AVAudioApplication.shared.recordPermission
+        }
+        guard permission == .granted else { return }
+        model.startSession()
+    }
+}

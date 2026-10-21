@@ -12,10 +12,12 @@ struct TranslatorApp: App {
     }
 }
 
-/// Setup while files are missing or downloading, then "Preparing model…" while the
-/// engines load.
+/// Setup while files are missing or downloading, "Preparing model…" while the engines
+/// load, then Start, or Translator while a session is on screen. Settings is a sheet
+/// over Start.
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -23,10 +25,15 @@ struct RootView: View {
                 SetupView()
             } else if model.engines == nil {
                 PreparingView()
+            } else if let session = model.session {
+                TranslatorView(session: session)
             } else {
-                ContentUnavailableView("Ready", systemImage: "checkmark.circle", description: Text("The models are loaded."))
+                StartView()
             }
         }
         .task { await model.launch() }
+        .onChange(of: scenePhase) { _, phase in
+            model.sceneChanged(isActive: phase == .active)
+        }
     }
 }

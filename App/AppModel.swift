@@ -46,6 +46,13 @@ final class AppModel {
         case loaded
     }
 
+    /// What a pack's folder holds, for Settings.
+    struct StorageItem: Identifiable, Sendable {
+        let id: String
+        let name: String
+        let bytes: Int64
+    }
+
     /// Application Support/Models, one folder per pack.
     let store = ModelStore(directory: URL.applicationSupportDirectory.appending(path: "Models", directoryHint: .isDirectory))
     private(set) var setup = Setup.checking
@@ -53,6 +60,10 @@ final class AppModel {
     private(set) var readyPacks: Set<String> = []
     private(set) var loading = Loading.idle
     private(set) var engines: Engines?
+    /// The running session, or the one that ended and is still on screen.
+    private(set) var session: TranslatorSession?
+    /// Why Start failed, for an alert.
+    var startError: String?
 
     /// The last direction, kept across launches.
     var direction: Direction {
@@ -61,6 +72,23 @@ final class AppModel {
             storedDirection = newValue
             UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: Keys.direction)
         }
+    }
+
+    /// The source language. Picking the target's language swaps the two, so they never match.
+    var sourceLanguage: Language {
+        get { direction.source }
+        set { direction = newValue == direction.target ? direction.reversed : Direction(source: newValue, target: direction.target) }
+    }
+
+    /// The target language. Picking the source's language swaps the two.
+    var targetLanguage: Language {
+        get { direction.target }
+        set { direction = newValue == direction.source ? direction.reversed : Direction(source: direction.source, target: newValue) }
+    }
+
+    var showsStartError: Bool {
+        get { startError != nil }
+        set { if !newValue { startError = nil } }
     }
 
     /// The loudness threshold, kept across launches and clamped to `thresholdRange`.
@@ -74,6 +102,7 @@ final class AppModel {
 
     private var storedDirection: Direction
     private var storedThreshold: Double
+    @ObservationIgnored private var didLaunch = false
     @ObservationIgnored private var downloadTask: Task<Void, Never>?
     /// Made once, from a verified pack, and kept until the pack is deleted: each voice
     /// loads its own 330 MB, and espeak-ng starts only once per process.
@@ -95,7 +124,8 @@ final class AppModel {
 
     /// Checks the files, then loads the engines if they're all there.
     func launch() async {
-        guard setup == .checking else { return }
+        guard !didLaunch else { return }
+        didLaunch = true
         await checkFiles()
         if setup == .ready {
             await loadEngines()
@@ -232,5 +262,88 @@ final class AppModel {
         let made = try await Engines.makeVoice(kokoroDirectory: store.folder(for: ModelCatalog.kokoro), espeakData: espeakData)
         voice = made
         return made
+    }
+
+    // MARK: Sessions
+
+    /// Starts a session in the current direction, with a new pipeline around the loaded
+    /// engines. The caller has the mic permission.
+    func startSession() {
+        guard let engines, session == nil else { return }
+        let session = TranslatorSession(direction: direction, engines: engines, silenceThreshold: micThreshold)
+        do {
+            try session.start()
+            self.session = session
+        } catch {
+            startError = describe(error)
+        }
+    }
+
+    /// The Stop button, or Done once a session ended on its own: back to Start.
+    func closeSession() async {
+        guard let session else { return }
+        await session.stop()
+        self.session = nil
+    }
+
+    /// iOS allows no GPU work in the background, so a session ends when the scene
+    /// stops being active.
+    func sceneChanged(isActive: Bool) {
+        guard !isActive else { return }
+        if let session, session.isRunning {
+            Task { await session.stop(endMessage: "The session ended when Translator left the screen.") }
+        }
+    }
+
+    // MARK: Settings
+
+    /// Deletes every pack and goes back to Setup. Only from Start, so no session runs.
+    func deleteModels() async {
+        guard session == nil else { return }
+        downloadTask?.cancel()
+        engines = nil
+        voice = nil
+        loading = .idle
+        setup = .checking
+        var failure: String?
+        for pack in Self.packs {
+            do {
+                // Stops the pack's transfers and waits for them before removing anything.
+                try await store.delete(pack)
+            } catch {
+                failure = describe(error)
+            }
+        }
+        await checkFiles()
+        if let failure {
+            setup = .failed(failure)
+        }
+    }
+
+    /// What each pack's folder takes on disk, LiteRT-LM's cache included.
+    func storageUsed() async -> [StorageItem] {
+        let folders = Self.packs.map { (id: $0.id, name: Self.name(of: $0), folder: store.folder(for: $0)) }
+        return await Task.detached(priority: .utility) {
+            folders.map { StorageItem(id: $0.id, name: $0.name, bytes: Self.allocatedSize(of: $0.folder)) }
+        }.value
+    }
+
+    static func name(of pack: ModelPack) -> String {
+        switch pack.id {
+        case ModelCatalog.gemmaE2B.id: "Gemma 4 E2B"
+        case ModelCatalog.kokoro.id: "Kokoro voice"
+        default: pack.id
+        }
+    }
+
+    private nonisolated static func allocatedSize(of folder: URL) -> Int64 {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
+        guard let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys) else { return 0 }
+        var total: Int64 = 0
+        for case let file as URL in files {
+            guard let values = try? file.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
+            total += Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? 0)
+        }
+        return total
     }
 }
