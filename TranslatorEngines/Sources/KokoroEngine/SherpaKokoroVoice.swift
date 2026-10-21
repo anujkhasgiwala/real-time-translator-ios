@@ -16,6 +16,32 @@ public enum KokoroError: Error, Equatable {
     case noAudio
 }
 
+/// Sentences the Setup screen can show as they are.
+extension KokoroError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case let .missingFile(name):
+            "\(name) is missing, so the Kokoro voice can't start."
+        case let .wrongSize(name, expected, actual):
+            // Exact counts too, since the two can round to the same size.
+            "\(name) came out at \(Self.bytes(actual)) instead of \(Self.bytes(expected)), so the Kokoro voice can't start. Try the download again."
+        case .engineFailed:
+            "The Kokoro voice couldn't start from its model files. They may be damaged, so try the download again."
+        case let .noVoice(language):
+            "There is no Kokoro voice for \(language.rawValue)."
+        case .noAudio:
+            "The Kokoro voice produced no audio for this text."
+        }
+    }
+
+    private static func bytes(_ count: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.includesActualByteCount = true
+        return formatter.string(fromByteCount: count)
+    }
+}
+
 /// Kokoro (kokoro-multi-lang-v1_0, fp32) through sherpa-onnx 1.13.8, as the
 /// pipeline's `SpeechSynthesizer`.
 ///
