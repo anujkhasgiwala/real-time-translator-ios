@@ -87,19 +87,28 @@ with open(listing) as file:
     devices = json.load(file).get("result", {}).get("devices", [])
 
 
+# Xcode 27 moved the fields into "properties" and deprecated the old dictionaries, so
+# both are read, the new ones winning.
 def describe(device):
-    hardware = device.get("hardwareProperties") or {}
-    properties = device.get("deviceProperties") or {}
-    connection = device.get("connectionProperties") or {}
+    new = device.get("properties") or {}
+    hardware = {**(device.get("hardwareProperties") or {}), **(new.get("hardware") or {})}
+    state = {**(device.get("deviceProperties") or {}), **(new.get("state") or {})}
+    old_connection = device.get("connectionProperties") or {}
+    connection = new.get("connection") or {}
+    mode = state.get("developerModeStatus") or ""
+    if isinstance(mode, dict):  # the new format: {"enabled": {}}
+        mode = next(iter(mode), "")
     return {
-        "udid": hardware.get("udid") or device.get("identifier") or "",
+        "udid": hardware.get("udid") or "",
         "identifier": device.get("identifier") or "",
-        "name": properties.get("name") or hardware.get("marketingName") or "",
+        "name": state.get("name") or hardware.get("marketingName") or "",
         "serial": hardware.get("serialNumber") or "",
         "ecid": str(hardware.get("ecid") or ""),
         "type": hardware.get("deviceType") or "",
         "physical": hardware.get("reality", "physical") == "physical",
-        "state": connection.get("tunnelState") or "",
+        "state": connection.get("state") or old_connection.get("tunnelState") or "",
+        "paired": (connection.get("pairingState") or old_connection.get("pairingState")) == "paired",
+        "developer_mode": mode,
         "model": hardware.get("marketingName") or hardware.get("productType") or "",
     }
 
@@ -108,17 +117,36 @@ def line(entry):
     return f"  {entry['name']}  ({entry['model']}, {entry['udid']}, {entry['state'] or 'state unknown'})"
 
 
+def use(entry):
+    """Prints the device and exits, or exits saying what it still needs."""
+    name = entry["name"] or "The iPhone"
+    if not entry["paired"] or not entry["udid"]:
+        sys.exit(f"app.sh: {name} isn't paired with this Mac. Unlock it, open Xcode → Window → Devices and "
+                 "Simulators, and tap Trust on the phone, then try again.")
+    if entry["developer_mode"] == "disabled":
+        sys.exit(f"app.sh: Developer Mode is off on {name}. Turn it on in Settings → Privacy & Security → Developer "
+                 "Mode, at the bottom; the phone restarts, and asks once more after you unlock it. Then try again.")
+    if entry["state"] == "unavailable":
+        sys.exit(f"app.sh: {name} is paired but can't be reached. Connect it with a cable and unlock it, then try again.")
+    print(entry["udid"], entry["name"], sep="\t")
+    sys.exit(0)
+
+
 entries = [describe(device) for device in devices]
 if wanted:
     for entry in entries:
         if wanted in (entry["udid"], entry["identifier"], entry["name"], entry["serial"], entry["ecid"]):
-            print(entry["udid"], entry["name"], sep="\t")
-            sys.exit(0)
+            use(entry)
     sys.exit(f"app.sh: there's no device {wanted!r}. The devices are:\n" + "\n".join(map(line, entries)))
 
-iphones = [e for e in entries if e["type"] == "iPhone" and e["physical"] and e["state"] != "unavailable"]
+# A paired iPhone that's away shows as unavailable; one plugged in but not yet paired shows
+# up too, so that the message can say to pair it.
+iphones = [
+    e for e in entries
+    if e["type"] == "iPhone" and e["physical"] and (e["state"] != "unavailable" or not e["paired"])
+]
 if len(iphones) == 1:
-    print(iphones[0]["udid"], iphones[0]["name"], sep="\t")
+    use(iphones[0])
 elif not iphones:
     sys.exit("app.sh: no iPhone is connected. Connect it with a cable, unlock it and tap Trust, then try again.")
 else:
@@ -170,9 +198,12 @@ check_bundle() {
   [[ -d "$app" ]] || die "the build finished, but there's no $app"
   [[ -f "$app/espeak-ng-data/phontab" ]] || die "$app has no espeak-ng-data/; run scripts/app.sh generate again"
   [[ -f "$app/Fixtures/fixtures.json" && -d "$app/Fixtures/wav" ]] || die "$app has no Fixtures/ with its wav/ folder"
+  # Xcode embeds a stub of about 33 KB for each and links the static library into the app.
+  # A full copy would be the static library itself, embedded by mistake.
   for framework in SherpaOnnxC onnxruntime; do
-    if [[ -e "$app/Frameworks/$framework.framework" ]]; then
-      echo "app.sh: warning: the app embeds $framework.framework, which is static: it's dead weight there, and the App Store would reject it. It installs and runs anyway." >&2
+    local binary="$app/Frameworks/$framework.framework/$framework"
+    if [[ -f "$binary" && $(stat -f %z "$binary") -gt 1000000 ]]; then
+      echo "app.sh: warning: the app embeds all of $framework.framework, which is static: it's dead weight there. It installs and runs anyway." >&2
     fi
   done
 }
