@@ -53,6 +53,19 @@ struct TranslatorView: View {
     private var header: some View {
         @Bindable var model = model
         return HStack(spacing: 12) {
+            // Back to Start, which ends the session, as Stop does.
+            Button {
+                Task { await model.closeSession() }
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 44, height: 44)
+                    .background(.black.opacity(0.3), in: Circle())
+                    .overlay(Circle().stroke(Self.slate200.opacity(0.25), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Back")
             StatusDot(isLive: session.isRunning && session.pauseReason == nil)
             VStack(alignment: .leading, spacing: 2) {
                 Text(statusText.uppercased())
