@@ -167,6 +167,12 @@ final class TranslatorSession {
         pauseReason = reason
         resumeError = nil
         audio.pause()
+        if reason != .user {
+            // The system has stopped the audio. The sentence it cut off is dropped, and its
+            // completion fires, so the mic doesn't wait for it forever. Speech that comes
+            // during the pause still queues and plays on resume.
+            audio.dropQueuedSpeech()
+        }
         // Audio from before the pause never joins audio from after it.
         capture.discardPhrase()
     }

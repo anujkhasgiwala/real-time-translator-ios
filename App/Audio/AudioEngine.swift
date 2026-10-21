@@ -117,6 +117,15 @@ final class AudioEngine {
         playbackMeter.value = 0
     }
 
+    /// Drops the buffers waiting to play, and the one playing. Their completions fire now,
+    /// as the player stops, so whoever counts them stays in step. For when the system
+    /// stopped the audio: what it does with a player's queue isn't documented.
+    func dropQueuedSpeech() {
+        guard isStarted else { return }
+        player.stop()
+        playbackMeter.value = 0
+    }
+
     /// Restarts the engine after a pause, an interruption or a route change.
     func resume() throws {
         guard isStarted else { return }
@@ -173,6 +182,7 @@ final class AudioEngine {
     /// The system stopped the engine. The session restarts it unless it's paused.
     private func configurationChanged() {
         guard isStarted, !engine.isRunning else { return }
+        dropQueuedSpeech()
         onStopped?()
     }
 
