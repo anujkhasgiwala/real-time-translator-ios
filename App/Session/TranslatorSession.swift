@@ -167,18 +167,23 @@ final class TranslatorSession {
     /// Pauses listening and speaking. Events keep coming, and their speech queues up and
     /// plays on resume; the pipeline has no pause of its own.
     func pause(_ reason: PauseReason = .user) {
-        guard isRunning, pauseReason == nil else { return }
-        pauseReason = reason
-        resumeError = nil
-        audio.pause()
+        guard isRunning else { return }
+        if pauseReason == nil {
+            audio.pause()
+            // Audio from before the pause never joins audio from after it.
+            capture.discardPhrase()
+            pauseReason = reason
+        } else if reason != .user {
+            // Paused already, and now the system has the audio too: "tap to resume".
+            pauseReason = reason
+        }
         if reason != .user {
-            // The system has stopped the audio. The sentence it cut off is dropped, and its
-            // completion fires, so the mic doesn't wait for it forever. Speech that comes
-            // during the pause still queues and plays on resume.
+            // The system has stopped the audio, during a pause or not. The sentence it cut
+            // off is dropped, and its completion fires, so the mic doesn't wait for it
+            // forever. Speech that comes during the pause still queues and plays on resume.
             audio.dropQueuedSpeech()
         }
-        // Audio from before the pause never joins audio from after it.
-        capture.discardPhrase()
+        resumeError = nil
     }
 
     func resume() {
@@ -274,10 +279,12 @@ final class TranslatorSession {
 
     private func observeThermalState() {
         updateThermalState()
+        // Posted on any thread; handed to the main actor without making the poster wait.
         thermalObserver = NotificationCenter.default.addObserver(
-            forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
+            forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: nil
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateThermalState() }
+            let session = self
+            Task { @MainActor in session?.updateThermalState() }
         }
     }
 

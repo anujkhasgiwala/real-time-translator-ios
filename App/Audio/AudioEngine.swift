@@ -7,13 +7,9 @@ typealias MicBlock = (samples: [Int16], time: ContinuousClock.Instant)
 
 enum AudioEngineError: LocalizedError {
     case noMicrophone
-    case unsupportedFormat(String)
 
     var errorDescription: String? {
-        switch self {
-        case .noMicrophone: "There's no microphone to listen with."
-        case .unsupportedFormat(let format): "The microphone's audio can't be converted (\(format))."
-        }
+        "There's no microphone to listen with."
     }
 }
 
@@ -50,8 +46,6 @@ final class AudioEngine {
     private let micMeter = LevelMeter()
     private let playbackMeter = LevelMeter()
     private var micSink: AsyncStream<MicBlock>.Continuation?
-    /// The format the mic tap converts from.
-    private var tapFormat: AVAudioFormat?
     private var configurationObserver: (any NSObjectProtocol)?
     private var isStarted = false
 
@@ -73,17 +67,24 @@ final class AudioEngine {
             try engine.start()
         } catch {
             engine.inputNode.removeTap(onBus: 0)
-            player.removeTap(onBus: 0)
+            if player.engine != nil {
+                player.removeTap(onBus: 0)
+            }
             sink.finish()
             micSink = nil
             throw error
         }
-        player.play()
         isStarted = true
+        if engine.isRunning {
+            player.play()
+        }
+        // The engine posts this on its own queue and waits for the observers, so the work
+        // hops to the main actor instead of running there while that queue is blocked.
         configurationObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.configurationChanged() }
+            let owner = self
+            Task { @MainActor in owner?.configurationChanged() }
         }
         return blocks
     }
@@ -129,13 +130,11 @@ final class AudioEngine {
     /// Restarts the engine after a pause, an interruption or a route change.
     func resume() throws {
         guard isStarted else { return }
-        // A route change can stop the engine and change the mic's format, so the tap
-        // follows the format.
-        if engine.inputNode.outputFormat(forBus: 0) != tapFormat {
+        if !engine.isRunning {
+            // A route change can change the hardware's format, and the input chain has to
+            // follow it, so the tap goes back on with the bus's current format.
             engine.inputNode.removeTap(onBus: 0)
             try installMicTap()
-        }
-        if !engine.isRunning {
             engine.prepare()
             try engine.start()
         }
@@ -164,19 +163,17 @@ final class AudioEngine {
     private func installMicTap() throws {
         guard let sink = micSink else { return }
         let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw AudioEngineError.noMicrophone }
-        guard let converter = MicConverter(from: format, sampleRate: Self.micSampleRate) else {
-            throw AudioEngineError.unsupportedFormat(format.description)
-        }
-        // About 100 ms a block. The system may deliver other sizes; PhraseCapture rechunks.
+        let hardware = input.inputFormat(forBus: 0)
+        guard hardware.sampleRate > 0, hardware.channelCount > 0 else { throw AudioEngineError.noMicrophone }
+        // No format: a format given here would stay pinned to the bus after a route change.
+        // The converter follows whatever format the buffers come in. About 100 ms a block;
+        // the system may deliver other sizes, and PhraseCapture rechunks.
         input.installTap(
             onBus: 0,
-            bufferSize: AVAudioFrameCount(format.sampleRate / 10),
-            format: format,
-            block: Self.micTap(converter: converter, sink: sink, meter: micMeter)
+            bufferSize: AVAudioFrameCount(hardware.sampleRate / 10),
+            format: nil,
+            block: Self.micTap(converter: MicConverter(sampleRate: Self.micSampleRate), sink: sink, meter: micMeter)
         )
-        tapFormat = format
     }
 
     /// The system stopped the engine. The session restarts it unless it's paused.
@@ -221,27 +218,23 @@ final class LevelMeter: Sendable {
 }
 
 /// Converts the mic's buffers to mono Int16 at `sampleRate`. The converter keeps state
-/// between calls, its resampler's history, so one converter serves the whole stream.
-/// AVAudioConverter isn't Sendable: only the mic tap touches this, one call at a time.
+/// between calls, its resampler's history, so it serves the whole stream, and it's made
+/// again only when the buffers' format changes. AVAudioConverter isn't Sendable: only the
+/// mic tap touches this, one call at a time.
 final class MicConverter: @unchecked Sendable {
-    private let converter: AVAudioConverter
     private let output: AVAudioFormat
-    private let ratio: Double
+    private var converter: AVAudioConverter?
+    private var input: AVAudioFormat?
 
-    init?(from input: AVAudioFormat, sampleRate: Int) {
-        guard let output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(sampleRate), channels: 1, interleaved: true),
-              let converter = AVAudioConverter(from: input, to: output)
-        else { return nil }
-        // With voice processing the input can have more than one channel.
-        converter.downmix = true
-        self.converter = converter
-        self.output = output
-        ratio = Double(sampleRate) / input.sampleRate
+    init(sampleRate: Int) {
+        output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(sampleRate), channels: 1, interleaved: true)!
     }
 
     /// What `buffer` converts to. The resampler holds a few samples back, which come out
     /// with the next buffer.
     func convert(_ buffer: AVAudioPCMBuffer) -> [Int16] {
+        guard let converter = converter(for: buffer.format) else { return [] }
+        let ratio = output.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 64
         guard let converted = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: capacity) else { return [] }
         let input = PendingInput(buffer)
@@ -256,6 +249,17 @@ final class MicConverter: @unchecked Sendable {
         }
         guard status != .error, let channel = converted.int16ChannelData?[0] else { return [] }
         return Array(UnsafeBufferPointer(start: channel, count: Int(converted.frameLength)))
+    }
+
+    private func converter(for format: AVAudioFormat) -> AVAudioConverter? {
+        if let converter, format == input {
+            return converter
+        }
+        input = format
+        converter = AVAudioConverter(from: format, to: output)
+        // With voice processing the input can have more than one channel.
+        converter?.downmix = true
+        return converter
     }
 }
 

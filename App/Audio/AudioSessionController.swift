@@ -37,28 +37,33 @@ final class AudioSessionController {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
+    /// The handlers run on the posting thread and hand the event to the main actor, so the
+    /// poster never waits on the main thread.
     private func observe() {
         guard observers.isEmpty else { return }
         let center = NotificationCenter.default
         let session = AVAudioSession.sharedInstance()
         observers = [
-            center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: .main) { [weak self] note in
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: nil) { [weak self] note in
                 let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
                     .flatMap(AVAudioSession.InterruptionType.init(rawValue:))
                 // When it ends the session stays paused, "Paused, tap to resume".
                 guard type == .began else { return }
-                MainActor.assumeIsolated { self?.onEvent?(.interrupted) }
+                let controller = self
+                Task { @MainActor in controller?.onEvent?(.interrupted) }
             },
-            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: .main) { [weak self] note in
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: nil) { [weak self] note in
                 let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
                     .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
                 // Only devices coming and going. The category and override changes are the
                 // app's own, as it starts.
                 guard reason == .newDeviceAvailable || reason == .oldDeviceUnavailable else { return }
-                MainActor.assumeIsolated { self?.onEvent?(.routeChanged) }
+                let controller = self
+                Task { @MainActor in controller?.onEvent?(.routeChanged) }
             },
-            center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.onEvent?(.mediaServicesReset) }
+            center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: nil) { [weak self] _ in
+                let controller = self
+                Task { @MainActor in controller?.onEvent?(.mediaServicesReset) }
             },
         ]
     }
