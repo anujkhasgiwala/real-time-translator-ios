@@ -1,0 +1,39 @@
+# Real-time translator for iPhone
+
+An on-device translator. Gemma 4 E2B (on LiteRT-LM) hears and translates each phrase, and Kokoro (on sherpa-onnx) speaks the translation, all on the phone. The design is in `docs/superpowers/specs/2026-10-18-ios-on-device-translator-design.md`.
+
+## Run on the iPhone
+
+You need:
+- Xcode with the iOS platform, selected with `sudo xcode-select -s /Applications/Xcode.app`, and XcodeGen (`brew install xcodegen`);
+- your Apple ID in Xcode → Settings → Accounts (a free one works);
+- Developer Mode on the iPhone: Settings → Privacy & Security → Developer Mode. The switch appears once the phone has been connected to Xcode.
+
+Then, with the iPhone connected by cable and unlocked:
+
+1. Copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig` and fill in your team id and a bundle id prefix of your own. The file says where to find the team id.
+2. Generate, build and install:
+   ```sh
+   scripts/app.sh generate   # the first time, it also fetches espeak-ng-data into Vendor/
+   scripts/app.sh build      # the first build fetches about 900 MB of Swift packages
+   scripts/app.sh install    # installs, then launches
+   ```
+   With more than one iPhone connected, add `--device <id>`; `scripts/app.sh devices` lists them.
+3. The first launch fails until you trust the developer on the iPhone: Settings → General → VPN & Device Management → your Apple ID → Trust. Then run `scripts/app.sh install` again, or open the app.
+4. With a free Apple ID, the app stops opening after 7 days. Run `scripts/app.sh build` and `install` again to renew it. The downloaded models stay.
+
+On its first launch the app downloads about 2.9 GB of models (use Wi-Fi), then prepares Gemma for the GPU, which takes about 2 minutes the first time.
+
+If translations repeat earlier phrases, turn off Settings → "Use earlier phrases as context". On the Mac, E2B often echoed the context the svc's prompt gives it.
+
+### Diagnostics from the Mac
+
+`scripts/app.sh install -- -runDiagnostics` launches the app so that it runs Diagnostics as soon as the models have loaded; keep the phone unlocked. The results go to the app's Documents folder, which the Files app shows under On My iPhone → Translator. To fetch them:
+
+```sh
+xcrun devicectl device copy from --device <id> \
+  --domain-type appDataContainer --domain-identifier <prefix>.translator \
+  --source Documents/diagnostics-latest.txt --destination diagnostics-latest.txt
+```
+
+`diagnostics-latest.json` holds the full record, in the same format as `scripts/eval-gemma.sh --out`.
