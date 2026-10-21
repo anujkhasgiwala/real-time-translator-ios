@@ -13,6 +13,6 @@ import TranslatorCore
     }
 
     @Test func handlesAlternatingSignals() {
-        #expect(abs(PCM.rms([3277, -3277, 3277, -3277]) - 0.1) < 1e-4)
+        #expect(abs(PCM.rms([3277, -3277, 3277, -3277] as [Int16]) - 0.1) < 1e-4)
     }
 }

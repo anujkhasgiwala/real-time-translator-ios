@@ -43,7 +43,8 @@ real-time-translator-ios/
   TranslatorCore/             Swift package with no UIKit or AVFoundation; tested on the Mac
     Sources/TranslatorCore/   Language, Text, PCM, PromptBuilder, TranslationParser,
                               TranslationValidator, ConversationContext, PhraseSegmenter,
-                              SentenceSplitter, WAVEncoder, WAVDecoder, TranslationPipeline, Protocols
+                              SentenceSplitter, WAVEncoder, WAVDecoder, TranslationPipeline, Protocols,
+                              PCMRechunker, MicGate, PhraseCapture, TranscriptBoard
     Tests/
   TranslatorEngines/          Swift package for iOS and macOS, so the Gemma adapter is tested on the Mac
     Sources/GemmaEngine/      LiteRTGemmaModel (TranslationModel), ConversationLease
@@ -128,7 +129,7 @@ Everything the svc did lives in TranslatorCore and is tested with fakes: prompti
 |---|---|
 | Model returns nothing | Treated as no speech; nothing shown |
 | Output can't be parsed | Row reads "Couldn't make that out" |
-| Model throws | Banner "Translation failed". After 3 in a row, the session stops with a message. |
+| Model throws, or takes over 30 s on a phrase | Banner "Translation failed". After 3 in a row, the session stops with a message. |
 | One sentence fails in Kokoro | Skipped; the rest still play |
 | Mic permission denied | Start screen explains how to enable it in Settings |
 | Model files missing or corrupt | App goes to Setup |

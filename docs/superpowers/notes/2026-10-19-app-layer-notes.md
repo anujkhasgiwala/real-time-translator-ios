@@ -9,19 +9,20 @@ Input for the app plan (audio, session, UI), collected from the TranslatorCore a
 - **One submitter.** Submit through one `AsyncStream<[Int16]>` and a single forwarding task. (Making `submit` nonisolated would remove this rule, if the boilerplate grates.)
 - **Always stop.** `await stop()` on Stop, on `.fatal`, and when the scene leaves `.active`, since iOS allows no GPU work in the background. Teardown also cancels the consumer and submitter tasks, because dropping a `Task` handle doesn't cancel it.
 - **Ignore late events.** Events produced before `stop()` can arrive after it, so the session drops them once it has stopped.
-- **Per-phrase model timeout.** The pipeline has none. Decide whether the session adds one or the adapter does.
+- **Per-phrase model timeout.** The pipeline stops a phrase after `Configuration.modelTimeout` (30 s) and reports it as `.modelError`.
 
 ## Capture
 
-- **Exactly 1600-sample chunks.** AVAudioConverter doesn't return a fixed frame count, and the segmenter only reproduces the web UI's decisions on 100 ms chunks. Add a small re-chunker to TranslatorCore, with tests.
+- **Feed `PhraseCapture` everything the converter returns.** It cuts the audio into the 100 ms chunks the segmenter needs, holds chunks back while the phone speaks, and returns the phrases to submit. Make one per session.
 - **One sample-rate constant** for both `PhraseSegmenter.Configuration.sampleRate` and the pipeline's `inputSampleRate`.
 - **Threshold slider:** clamp the Diagnostics loudness threshold to a small positive range.
 
 ## Half-duplex
 
-- **Playback starts** at the first scheduled `.speech` buffer: call `flush()` on the segmenter and submit what it returns.
-- **Playback ends** at the player node's completion for the last buffer, plus 250 ms. `.speechDone` only means synthesis finished.
-- A pure mic-gate state machine for this belongs in TranslatorCore, where it can be tested.
+`PhraseCapture` and its `MicGate` hold the rules; the session reports the player's buffers.
+- **Each scheduled `.speech` buffer:** call `speechBufferScheduled()` and submit the phrase it returns. That's the phrase that was being captured when the phone started speaking.
+- **Each buffer's completion:** call `speechBufferFinished(at:)`. Schedule with the `.dataPlayedBack` callback type, so it fires once the audio has been heard, not when the node has consumed it. The mic opens 250 ms after the last buffer. `.speechDone` only means synthesis finished.
+- **One actor:** `PhraseCapture` has no locking, so the tap's blocks and the completions hop to the session's actor.
 
 ## Pause
 
@@ -29,10 +30,10 @@ Keep consuming events and queue the buffers; the pipeline deliberately has no pa
 
 ## Rows and status
 
-- **Phrase ids restart at 1** for each pipeline: clear the rows on Start, or key them by session and phrase id.
-- **`.unintelligible` isn't a `TranscriptEntry`,** so the app needs its own row enum.
-- **"Translating"** runs from `.translating(id)` to that phrase's outcome: `.noSpeech`, `.unintelligible`, `.transcript` or `.modelError`. **"Speaking"** comes from the player.
-- When `events` ends, treat every phrase in flight as finished.
+`TranscriptBoard` folds the events. Apply each event, and call `end()` on Stop and when `events` ends.
+- **Rows:** `.translated(entry)` or `.unintelligible` ("Couldn't make that out"), oldest first. Make one board per session, since phrase ids restart at 1.
+- **Status line:** "Speaking" while `PhraseCapture.isSpeaking`, else "Translating" while `translating` isn't empty, else "Listening".
+- **Banner:** "Translation failed" while `showsFailure`. `fatalMessage` is what the session stops with.
 
 ## Latency accounting
 
@@ -42,8 +43,7 @@ Keep consuming events and queue the buffers; the pipeline deliberately has no pa
 
 ## Small core additions
 
-- A Float overload of `PCM.rms`, for the visualizer's playback level.
-- `Direction`: `Codable` (to persist the pair) and `reversed` (for the swap button).
+- `PCM.rms` takes Float samples too, for the visualizer's playback level. `Direction` is `Codable` and has `reversed`.
 - Consider renaming `Phrase`, since "phrase" means the audio unit everywhere else.
 - Settings that replace `configuration.prompts` must pass `preserveNumbers: true`; `PromptBuilder()` alone builds the svc-exact prompt.
 

@@ -23,13 +23,18 @@ public enum Language: String, CaseIterable, Codable, Sendable, Identifiable {
 
 /// A translation direction: the language the speaker uses and the language
 /// they're translated into. `source` and `target` are expected to differ; the
-/// UI enforces this.
-public struct Direction: Hashable, Sendable {
+/// UI enforces this. It's `Codable` so the app can remember the last pair.
+public struct Direction: Hashable, Sendable, Codable {
     public let source: Language
     public let target: Language
 
     public init(source: Language, target: Language) {
         self.source = source
         self.target = target
+    }
+
+    /// The other way round, for the swap button.
+    public var reversed: Direction {
+        Direction(source: target, target: source)
     }
 }

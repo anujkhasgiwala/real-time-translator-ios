@@ -89,6 +89,10 @@ public actor TranslationPipeline {
         /// same value as the `PhraseSegmenter`'s `sampleRate`: both describe the same audio.
         public var inputSampleRate = 16_000
         public var maxConsecutiveModelErrors = 3
+        /// How long the model may take over one phrase before it's stopped and the
+        /// phrase counts as a model error. A hung engine would otherwise hold stage 1
+        /// for good. On the Mac, Gemma takes 1–3 s a phrase.
+        public var modelTimeout = Duration.seconds(30)
         public var contextSize = ConversationContext.defaultMaxPhrases
         /// The svc's prompt plus the NUMBERS directive, which Gemma 4 E2B needs to keep
         /// times right (docs/phase0-mac-results.md).
@@ -201,15 +205,10 @@ public actor TranslationPipeline {
         let prompts = configuration.prompts.build(context: context.phrases(for: direction), direction: direction)
         let wav = WAVEncoder.encode(phrase.samples, sampleRate: configuration.inputSampleRate)
 
-        var raw = ""
-        var firstTokenSeconds: Double?
+        let stream = model.translate(audioWAV: wav, systemPrompt: prompts.system, userPrompt: prompts.user)
+        let answer: ModelAnswer
         do {
-            for try await delta in model.translate(audioWAV: wav, systemPrompt: prompts.system, userPrompt: prompts.user) {
-                if firstTokenSeconds == nil {
-                    firstTokenSeconds = phrase.submittedAt.duration(to: .now).seconds
-                }
-                raw += delta
-            }
+            answer = try await Self.read(stream, submittedAt: phrase.submittedAt, timeout: configuration.modelTimeout)
         } catch {
             // A cancellation the pipeline didn't cause is a model error like any other.
             guard !isStopped, !Task.isCancelled else { return }
@@ -217,6 +216,8 @@ public actor TranslationPipeline {
             return
         }
         guard !isStopped, !Task.isCancelled else { return }
+        let raw = answer.text
+        let firstTokenSeconds = answer.firstTokenSeconds
         consecutiveModelErrors = 0
         let modelSeconds = phrase.submittedAt.duration(to: .now).seconds
 
@@ -244,6 +245,35 @@ public actor TranslationPipeline {
             context.append(Phrase(sourceText: parsed.source, targetText: parsed.target), for: direction)
         }
         speechSink?.yield(PendingSpeech(phraseID: phrase.id, text: parsed.target))
+    }
+
+    /// Reads the model's whole answer, or throws `ModelTimeout` once `timeout` has
+    /// passed. Either way the stream is done with when this returns, and a stream
+    /// that's ended early stops the model.
+    private static func read(
+        _ stream: AsyncThrowingStream<String, Error>, submittedAt: ContinuousClock.Instant, timeout: Duration
+    ) async throws -> ModelAnswer {
+        try await withThrowingTaskGroup(of: ModelAnswer?.self) { group in
+            group.addTask {
+                var answer = ModelAnswer()
+                for try await delta in stream {
+                    if answer.firstTokenSeconds == nil {
+                        answer.firstTokenSeconds = submittedAt.duration(to: .now).seconds
+                    }
+                    answer.text += delta
+                }
+                return answer
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                return nil  // the timer won
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next(), let answer = first else {
+                throw ModelTimeout(timeout: timeout)
+            }
+            return answer
+        }
     }
 
     private func recordModelError(_ error: any Error, phraseID: Int) {
@@ -292,6 +322,17 @@ private struct PendingPhrase: Sendable {
 private struct PendingSpeech: Sendable {
     let phraseID: Int
     let text: String
+}
+
+private struct ModelAnswer: Sendable {
+    var text = ""
+    var firstTokenSeconds: Double?
+}
+
+/// The model ran past `Configuration.modelTimeout` on a phrase.
+struct ModelTimeout: Error, CustomStringConvertible {
+    let timeout: Duration
+    var description: String { String(format: "timed out after %g s", timeout.seconds) }
 }
 
 extension Duration {
