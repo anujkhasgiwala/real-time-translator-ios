@@ -1,7 +1,5 @@
 # TranslatorCore Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Build the `TranslatorCore` Swift package. It contains everything the svc did, plus the web UI's phrase detection, ported 1:1 and tested on the Mac.
 
 **Architecture:** One SwiftPM package with no UIKit or AVFoundation. The iOS app (built in a later plan) depends on it.
@@ -24,7 +22,7 @@ The repo, not the code blocks below, is the reference for every file. Don't re-r
 
 ## Ground rules
 
-- **Repo:** `/Users/akhasgiwala/Personal/Projects/translator/real-time-translator-ios`, a local git repo with **no remote**. Never add a remote and never push.
+- **Repo:** `real-time-translator-ios`, a personal git repo.
 - **Commits:** plain messages with no AI-attribution lines or trailers.
 - **Running tests:** always use `scripts/test-core.sh` (created in Task 1). With only the Command Line Tools installed, SwiftPM's default build system fails to start and Swift Testing isn't on the default search paths, so the script adds the right flags. Extra arguments are passed to `swift test`, e.g. `scripts/test-core.sh --filter PromptBuilderTests`.
 - **Source of truth for behavior:**

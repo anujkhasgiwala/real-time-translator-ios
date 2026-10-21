@@ -1,7 +1,5 @@
 # Model Downloads Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** The app downloads its model files itself, safely. Each file is pinned to a Hugging Face revision, downloads resume after interruptions, a free-space check runs first, and nothing counts as ready until its size and SHA-256 match. Kokoro's espeak-ng data, which ships inside the app, is fetched by a script in `scripts/`.
 
 **Architecture:**
@@ -34,7 +32,7 @@ The repo, not the code blocks below, is the reference for every file. Don't re-r
 
 ## Ground rules
 
-- **Repo:** `/Users/akhasgiwala/Personal/Projects/translator/real-time-translator-ios`. It is a local git repo with **no remote**. Never add a remote and never push.
+- **Repo:** `real-time-translator-ios`, a personal git repo.
 - **Commits:** plain messages, with no AI-attribution lines or trailers.
 - **Running tests:** use `scripts/test-engines.sh`. Extra arguments go to `swift test`.
 - **Live tests:** the tests that download from Hugging Face run only with `HF_LIVE_TESTS=1`. They fetch about 28 MB.
@@ -899,4 +897,3 @@ git commit -m "Share one Kokoro fetch script between the harness and the app"
 
 - `scripts/test-engines.sh` passes 38 tests with 5 skipped, and the live tests pass with `HF_LIVE_TESTS=1`.
 - `scripts/fetch-kokoro.sh Vendor --espeak-only` fills `Vendor/espeak-ng-data` with 355 files.
-- There is no remote, and the commit messages have no attribution lines.

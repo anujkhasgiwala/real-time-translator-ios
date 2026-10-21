@@ -1,7 +1,5 @@
 # Gemma Engine on the Mac Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Run Gemma 4 through the app's own code on the Mac. That means the LiteRT-LM adapter (`LiteRTGemmaModel`) and an `engine-eval` tool that sends the audio fixtures through the real `TranslationPipeline`. Translation quality, numbers and cancellation are then settled before the phone is involved.
 
 **Architecture:**
@@ -33,7 +31,7 @@ The repo, not the code blocks below, is the reference for every file. Don't re-r
 
 ## Ground rules
 
-- **Repo:** `/Users/akhasgiwala/Personal/Projects/translator/real-time-translator-ios`. It is a local git repo with **no remote**. Never add a remote and never push.
+- **Repo:** `real-time-translator-ios`, a personal git repo.
 - **Commits:** plain messages, with no AI-attribution lines or trailers.
 - **Running tests:** use `scripts/test-core.sh` and `scripts/test-engines.sh`. Task 3 turns these into wrappers around `scripts/swift-test.sh`.
   - Without Xcode, SwiftPM's default build system fails to start, and Swift Testing isn't on the default search paths. The scripts add the right flags.
@@ -1909,4 +1907,3 @@ Expected: everything passes. The engines run is 28 tests, none skipped.
 - `scripts/test-core.sh` passes, including WAVDecoder's 7 tests.
 - `scripts/test-engines.sh` passes 25 tests without the model (3 skipped), and all 28 with `GEMMA_MODEL` set.
 - `scripts/eval-gemma.sh --model … --only …` prints per-fixture lines and the summary.
-- There is no remote, and the commit messages have no attribution lines.

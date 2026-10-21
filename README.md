@@ -49,3 +49,7 @@ xcrun devicectl device copy from --device <id> \
 ```
 
 `diagnostics-latest.json` holds the full record, in the same format as `scripts/eval-gemma.sh --out`.
+
+## License
+
+MIT, see `LICENSE`.

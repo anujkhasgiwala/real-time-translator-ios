@@ -1,7 +1,5 @@
 # Kokoro Voice on the Mac Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Speak translations with Kokoro through the app's own code on the Mac. This adds the sherpa-onnx adapter (`SherpaKokoroVoice`), a test of the whole phone flow (audio in, Gemma, Kokoro, audio out) in one process, and speech timing in the shared fixture evaluation and `engine-eval`.
 
 **Architecture:**
@@ -32,7 +30,7 @@ The test counts under "Done when" are the plan's: the suites have grown since, s
 
 ## Ground rules
 
-- **Repo:** `/Users/akhasgiwala/Personal/Projects/translator/real-time-translator-ios`. It is a local git repo with **no remote**. Never add a remote and never push.
+- **Repo:** `real-time-translator-ios`, a personal git repo.
 - **Commits:** plain messages, with no AI-attribution lines or trailers.
 - **Running tests:** use `scripts/test-engines.sh`. Extra arguments go to `swift test`.
 - **Real-model tests are opt-in:**
@@ -1419,4 +1417,3 @@ git commit -m "Time speech in the fixture eval; engine-eval --kokoro"
 - `scripts/test-engines.sh` passes 46 tests and skips 8.
 - With `GEMMA_MODEL` and `KOKORO_DIR` set, the Gemma, Kokoro and translate-and-speak tests pass too.
 - `engine-eval --kokoro` reports first-audio time and speech RTF.
-- There is no remote, and the commit messages have no attribution lines.
