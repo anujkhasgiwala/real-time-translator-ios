@@ -50,6 +50,8 @@ final class TranslatorSession {
     private(set) var firstAudioSeconds: [Int: Double] = [:]
 
     private let engines: Engines
+    /// How many earlier phrases go with each one as context; 0 for none.
+    private let contextSize: Int
     private let audio = AudioEngine()
     private let audioSession = AudioSessionController()
     @ObservationIgnored private var capture: PhraseCapture
@@ -59,9 +61,10 @@ final class TranslatorSession {
     @ObservationIgnored private var submittedAt: [Int: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var thermalObserver: (any NSObjectProtocol)?
 
-    init(direction: Direction, engines: Engines, silenceThreshold: Double) {
+    init(direction: Direction, engines: Engines, silenceThreshold: Double, contextSize: Int) {
         self.direction = direction
         self.engines = engines
+        self.contextSize = contextSize
         // One sample rate for the segmenter and the pipeline: both describe the mic's audio.
         capture = PhraseCapture(segmenter: PhraseSegmenter.Configuration(
             sampleRate: AudioEngine.micSampleRate,
@@ -99,6 +102,7 @@ final class TranslatorSession {
         }
         var configuration = TranslationPipeline.Configuration(direction: direction)
         configuration.inputSampleRate = AudioEngine.micSampleRate
+        configuration.contextSize = contextSize
         let pipeline = TranslationPipeline(model: engines.model, voice: engines.voice, configuration: configuration)
         self.pipeline = pipeline
         let (phraseStream, phraseSink) = AsyncStream.makeStream(of: [Int16].self)

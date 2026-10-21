@@ -15,6 +15,11 @@ struct SettingsView: View {
                 LabeledContent("Voice", value: "Kokoro")
             }
             Section {
+                Toggle("Use earlier phrases as context", isOn: $model.usesContext)
+            } footer: {
+                Text("Gemma hears each phrase with the session's last 10, as the web app's server does. Gemma 4 E2B sometimes repeats them in its answer; if translations repeat earlier phrases, turn this off. It applies from the next Start.")
+            }
+            Section {
                 ForEach(storage) { item in
                     LabeledContent(item.name, value: Format.bytes(item.bytes))
                 }

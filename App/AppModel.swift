@@ -107,8 +107,20 @@ final class AppModel {
         }
     }
 
+    /// Whether each phrase goes to Gemma with the session's last 10 phrases as context, as
+    /// the svc does. On the Mac, E2B often repeats that context in its answer, so Settings
+    /// can turn it off. Kept across launches; on by default.
+    var usesContext: Bool {
+        get { storedUsesContext }
+        set {
+            storedUsesContext = newValue
+            UserDefaults.standard.set(newValue, forKey: Keys.usesContext)
+        }
+    }
+
     private var storedDirection: Direction
     private var storedThreshold: Double
+    private var storedUsesContext: Bool
     @ObservationIgnored private var didLaunch = false
     @ObservationIgnored private var didRunLaunchDiagnostics = false
     @ObservationIgnored private var downloadTask: Task<Void, Never>?
@@ -119,6 +131,7 @@ final class AppModel {
     private enum Keys {
         static let direction = "direction"
         static let threshold = "micThreshold"
+        static let usesContext = "usesContext"
     }
 
     init() {
@@ -126,6 +139,7 @@ final class AppModel {
         storedDirection = saved.flatMap { $0.source == $0.target ? nil : $0 } ?? Direction(source: .english, target: .spanish)
         let threshold = UserDefaults.standard.object(forKey: Keys.threshold) as? Double ?? Self.defaultThreshold
         storedThreshold = min(max(threshold, Self.thresholdRange.lowerBound), Self.thresholdRange.upperBound)
+        storedUsesContext = UserDefaults.standard.object(forKey: Keys.usesContext) as? Bool ?? true
     }
 
     // MARK: Files
@@ -284,7 +298,12 @@ final class AppModel {
     /// engines. The caller has the mic permission.
     func startSession() {
         guard let engines, session == nil, !diagnostics.isRunning else { return }
-        let session = TranslatorSession(direction: direction, engines: engines, silenceThreshold: micThreshold)
+        let session = TranslatorSession(
+            direction: direction,
+            engines: engines,
+            silenceThreshold: micThreshold,
+            contextSize: usesContext ? ConversationContext.defaultMaxPhrases : 0
+        )
         do {
             try session.start()
             self.session = session
