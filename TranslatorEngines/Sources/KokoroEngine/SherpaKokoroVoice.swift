@@ -35,8 +35,8 @@ public enum KokoroError: Error, Equatable {
 ///   words with no sentence punctuation, and on some runs of numbers or of words that
 ///   espeak-ng spells out, so text over `maxPieceWeight` is split and the audio joined.
 ///   Characters are weighed by the tokens they can cost, so a digit counts for many
-///   letters, and so does a letter of "zzz". A normal sentence goes through whole, in
-///   one call.
+///   letters, and so does a letter of "zzz" or a lone "u". A normal sentence goes
+///   through whole, in one call.
 /// - **Synthesis runs on its own serial queue.** It's synchronous and takes about a
 ///   second per sentence, so it stays off the caller's executor, one sentence at a time.
 /// - **Create one voice and share it.** Every voice loads its own copy of the model, about
@@ -172,20 +172,32 @@ public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
 
     /// The most weight sent to sherpa-onnx in one call. Longer text is spoken in pieces.
     ///
-    /// sherpa-onnx 1.13.8 turns text into phonemes and cuts them into chunks of at most
-    /// 509 tokens, then merges a last chunk of fewer than 5 tokens into the one before it
-    /// without checking the size. A merged chunk of 510 tokens or more is more than the
-    /// model takes (`style_dim=510,1,256`), and `OfflineTtsKokoroModel::Run` ends the
-    /// process: `if (len >= dim0) SHERPA_ONNX_EXIT(-1)`, after it logs "Bad things
-    /// happened! 510 vs 510". The pipeline already splits at sentence ends, so what gets
-    /// there is run-on text with no `.!?` for hundreds of characters, numbers, or words
-    /// that espeak-ng spells out: in English "1234567890 1234567890 1234567890 1234567890
-    /// 12345678 dolla" is 510 tokens.
+    /// **What has to hold is at most 509 tokens in one call.** sherpa-onnx 1.13.8 turns the
+    /// text of a call into phoneme tokens and cuts them into chunks of 509, and the model
+    /// takes fewer than 510 at a time (`style_dim=510,1,256`): `OfflineTtsKokoroModel::Run`
+    /// ends the process on a run of 510 or more, `if (len >= dim0) SHERPA_ONNX_EXIT(-1)`,
+    /// after it logs "Bad things happened! 510 vs 510".
     ///
-    /// Only a piece of more than 509 tokens is chunked, so nothing can merge while every
-    /// piece stays well under that. Tokens can't be counted before the call, so each
-    /// character is weighed by the tokens it can cost (`weights(of:)`), and 250 is about
-    /// half a chunk. Ordinary text of up to 250 characters goes through whole.
+    /// Over 509 tokens a call can get there in two ways. A "." adds two tokens, so a chunk
+    /// can come to 510. And a run of fewer than 5 ids, which is one or two tokens, is merged
+    /// into the run before it with no check of the size, so a last chunk of one or two
+    /// tokens turns 509 into 510 or 511. Up to 509 tokens a call is safe: it isn't chunked,
+    /// and a merge only joins runs of the same call, so it can't make a run bigger than the
+    /// call.
+    ///
+    /// The pipeline already splits at sentence ends, so what gets here is run-on text with no
+    /// `.!?` for hundreds of characters, numbers, or words that espeak-ng spells out. In
+    /// English "1234567890 1234567890 1234567890 1234567890 12345678 dolla" is 510 tokens,
+    /// and 102 lone "u"s followed by a period, a sentence of only 204 characters, is 511.
+    ///
+    /// Tokens can't be counted before the call, so each character is weighed by the most
+    /// tokens it can cost (`weights(of:)`), and a piece may weigh 250. In the kinds of text
+    /// measured a unit of weight cost at most about 1.8 tokens, and 509 tokens for 250 is
+    /// 2.04 a unit, so a piece within the limit should stay within 509 tokens. That is a
+    /// margin measured on those kinds of text, not a bound: the gaps named at
+    /// `weights(of:)`, and text of a kind that wasn't measured, can pass it. Ordinary text
+    /// of up to 250 characters goes through whole, apart from the weight of its one-letter
+    /// words.
     static let maxPieceWeight = 250
 
     static let latinWeight = 1
@@ -196,21 +208,37 @@ public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
     static let emojiWeight = 80
 
     /// What each of `characters` weighs against `maxPieceWeight`: about the most phoneme
-    /// tokens it can cost, so a piece of at most 250 is at most about 250 tokens. That's
-    /// `baseWeight(of:)`, except in a Latin word that espeak-ng spells out letter by letter,
-    /// where each letter weighs `spelledLetterWeight`.
+    /// tokens it can cost in the kinds of text measured, so that a piece within the limit
+    /// stays within the 509 tokens of a call. That's `baseWeight(of:)`, except in a Latin
+    /// word that espeak-ng spells out letter by letter, where each letter weighs
+    /// `spelledLetterWeight`.
     ///
     /// A Latin word is a run of Latin letters, digits and apostrophes. It's spelled out when
-    /// it has no vowel (`y` counts as one), is all capitals with at least two letters, or
-    /// has a digit in it. Accented vowels are vowels, so ordinary Spanish, French and
-    /// Italian text weighs what it did.
+    /// it is a single letter, has no vowel (`y` counts as one), is all capitals with at
+    /// least two letters, or has a digit in it. A single letter is spelled out in every
+    /// language, with no list of the one-letter words that are real ("a", "y", "e", "o",
+    /// "à", "I"), so each counts for 10 though most cost little. Accented vowels are
+    /// vowels, so ordinary Spanish, French and Italian text weighs what it did, apart from
+    /// its one-letter words.
     ///
-    /// In the five voices such a word costs up to 9.5 tokens a letter, which is "w" (7.6 to
+    /// In the five voices a spelled-out letter costs up to 9.5 tokens, which is "w" (7.6 to
     /// 9.5, and about 11 for a "w " in Hindi). "x" and "z" cost 4 to 6, "hmm", "shhh" and
-    /// "brrr" 2.7 to 4.3, "www.wwf.org" up to 7.2 a character, and initialisms and Roman
-    /// numerals 2 to 4. One long word is safe, because espeak-ng stops at about 190 tokens.
-    /// Many short ones are not: "zzz" 32 times is 127 characters and, in Spanish, 511
-    /// tokens, which ended the process.
+    /// "brrr" 2.7 to 4.3, "www.wwf.org" up to 7.2 a character, and initialisms 2 to 4. A
+    /// lone letter with its space costs 0 to 4 for "a", "e", "i" and "o", 2 to 9 for "u"
+    /// and "y", and up to 20 for an accented one ("ê" in French), which is 11 weight. One
+    /// long word is safe, because espeak-ng stops at about 190 tokens. Many short ones are
+    /// not: "zzz" 32 times is 127 characters and, in Spanish, 511 tokens, which ended the
+    /// process, and so did 102 lone "u"s with a period in English.
+    ///
+    /// What the weights don't cover:
+    /// - **Lowercase Roman numerals with an "i":** "iii", "vii", "xiv" and "xxi" cost 3 to 21
+    ///   tokens with their space, 13 to 21 in English and Hindi, against a weight of 3 to 6.
+    ///   A piece that is mostly such numerals can pass 509 tokens. A numeral with no vowel
+    ///   ("xv", "xx", "xl", "mcm") or in capitals ("XIV") is already spelled out. A rule for
+    ///   the rest would also spell out "il", "di", "mi", "ci", "li" and "vi" (Italian and
+    ///   Spanish words) and "did", "mix", "dix" and "civil", which cost 3 to 8 tokens, so
+    ///   the gap is left open.
+    /// - The chain of emoji that `baseWeight(of:)` describes.
     static func weights(of characters: [Character]) -> [Int] {
         var result = characters.map(baseWeight(of:))
         var start = 0
@@ -239,7 +267,8 @@ public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
     /// What a character weighs on its own. Measured with the token log of sherpa-onnx
     /// 1.13.8, in the five voices:
     /// - **Latin letters, spaces and sentence punctuation: 1.** Ordinary words cost 0.9 to
-    ///   1.2 tokens a character.
+    ///   1.5 tokens a character, the most for accented names, German words and Latin
+    ///   words in the Hindi voice.
     /// - **Devanagari: 3.** It costs 2.1 to 2.5 a character in a sentence and up to 3 in a
     ///   single word, in every voice.
     /// - **Digits: 14.** A number is spoken as words, up to 12.4 tokens a digit: in English
@@ -276,9 +305,12 @@ public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
     private static func isSpelledOut(_ word: ArraySlice<Character>) -> Bool {
         let letters = word.filter(isLatinLetter)
         guard !letters.isEmpty else { return false }
-        return word.contains(where: isDigit)
+        // A single letter is read by its name, whatever it is. That leaves the test for
+        // capitals to words of two letters or more.
+        return letters.count == 1
+            || word.contains(where: isDigit)
             || !letters.contains(where: isVowel)
-            || (letters.count >= 2 && letters.allSatisfy(\.isUppercase))
+            || letters.allSatisfy(\.isUppercase)
     }
 
     private static func isWordCharacter(_ character: Character) -> Bool {
