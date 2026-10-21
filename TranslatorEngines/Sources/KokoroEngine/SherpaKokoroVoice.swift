@@ -37,6 +37,9 @@ public enum KokoroError: Error, Equatable {
 ///   Characters are weighed by the tokens they can cost, so a digit counts for many
 ///   letters, and so does a letter of "zzz" or a lone "u". A normal sentence goes
 ///   through whole, in one call.
+/// - **Clock times are rewritten for the voice.** sherpa-onnx turns ":" into ",", so
+///   "7:45" was read as a number with a comma in Spanish, Italian and French. See
+///   `spokenText(_:language:)`. The transcript keeps the text it has.
 /// - **Synthesis runs on its own serial queue.** It's synchronous and takes about a
 ///   second per sentence, so it stays off the caller's executor, one sentence at a time.
 /// - **Create one voice and share it.** Every voice loads its own copy of the model, about
@@ -141,7 +144,8 @@ public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
     /// `synthesize(_:language:)` with the voice chosen by the caller. The tests use it to
     /// speak one text with two espeak-ng languages.
     func synthesize(_ text: String, voice: Voice) async throws -> SynthesizedAudio {
-        let pieces = Self.pieces(of: text)
+        // Times are rewritten first, because that changes the length that gets weighed.
+        let pieces = Self.pieces(of: Self.spokenText(text, language: voice.language))
         return try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
                 continuation.resume(with: Result { try speak(pieces, voice: voice) })
@@ -168,6 +172,93 @@ public final class SherpaKokoroVoice: SpeechSynthesizer, @unchecked Sendable {
         }
         guard !samples.isEmpty else { throw KokoroError.noAudio }
         return SynthesizedAudio(samples: samples, sampleRate: sampleRate)
+    }
+
+    /// What the voice is asked to say for `text`, in the espeak-ng language `language`. The
+    /// transcript keeps its own text: only the speech changes.
+    ///
+    /// sherpa-onnx 1.13.8 turns every ":" into "," before it phonemizes, so a time such as
+    /// "7:45" is read as a number with a comma: "siete coma cuarenta y cinco", "sette
+    /// virgola quarantacinque", "sept virgule quarante-cinq". English and Hindi read it well
+    /// either way. Two other ways of writing a time are read wrongly too: a French "7 h 45"
+    /// or "7h45", with the letter, "ash", and an Italian "7.45", which is how Italian writes
+    /// a time, as a decimal, "sette punto quarantacinque". So:
+    /// - **Every language:** a ":" between digits becomes a space. "7 45" is read as two
+    ///   numbers one after the other, which is how a time is said.
+    /// - **French:** an "h" after the digits of an hour, with a space before it or not,
+    ///   becomes "heures", or "heure" for 0 and 1. "7h45" and "7 h 45" are "7 heures 45".
+    /// - **Italian:** an hour from 0 to 23, a ".", and two-digit minutes from 00 to 59
+    ///   become "7 45". A decimal with one digit after the point ("7.5"), a longer number
+    ///   ("1.234", "7.455"), a date ("25.12.2025") and a time with seconds ("7.45.30") are
+    ///   left as they are.
+    ///
+    /// Other dots are left alone, those of Spanish and French too.
+    static func spokenText(_ text: String, language: String) -> String {
+        let characters = Array(text)
+        var spoken = ""
+        var index = 0
+        while index < characters.count {
+            let character = characters[index]
+            if isDigit(character), let time = clockTime(in: characters, at: index, language: language) {
+                spoken += time.spoken
+                index = time.end
+                continue
+            }
+            let isClockColon = character == ":"
+                && index > 0 && isDigit(characters[index - 1])
+                && index + 1 < characters.count && isDigit(characters[index + 1])
+            spoken.append(isClockColon ? " " : character)
+            index += 1
+        }
+        return spoken
+    }
+
+    /// The French "7h45" or Italian "7.45" that starts at `start`, as the voice should be
+    /// given it, and the index where the text goes on after it. Nil when none starts there.
+    private static func clockTime(
+        in characters: [Character], at start: Int, language: String
+    ) -> (spoken: String, end: Int)? {
+        // The hour is a number of its own: not the end of a longer number, of a time or of
+        // a word ("1,5 h", "7:45 h", "A7").
+        if start > 0 {
+            let before = characters[start - 1]
+            if before.isLetter || isDigit(before) { return nil }
+            if ".,:".contains(before), start > 1, isDigit(characters[start - 2]) { return nil }
+        }
+        var end = start + 1
+        while end < characters.count, isDigit(characters[end]) { end += 1 }
+        let hour = String(characters[start..<end])
+
+        switch language {
+        case "fr":
+            // The "h" is a word of its own, not the start of one ("5 hommes").
+            var mark = end
+            if mark < characters.count, characters[mark].isWhitespace { mark += 1 }
+            guard mark < characters.count, characters[mark] == "h" || characters[mark] == "H" else { return nil }
+            let after = mark + 1
+            if after < characters.count, characters[after].isLetter { return nil }
+            let unit = (Int(hour) ?? 2) <= 1 ? "heure" : "heures"
+            let separator = after < characters.count && isDigit(characters[after]) ? " " : ""
+            return ("\(hour) \(unit)\(separator)", after)
+        case "it":
+            guard end - start <= 2, end + 2 < characters.count, characters[end] == ".",
+                  isDigit(characters[end + 1]), isDigit(characters[end + 2])
+            else { return nil }
+            let minutes = String(characters[(end + 1)...(end + 2)])
+            guard let hourValue = Int(hour), hourValue <= 23, let minuteValue = Int(minutes), minuteValue <= 59
+            else { return nil }
+            // Not the start of a longer number or date: "7.455", "7.45.30", "7.45,5".
+            let after = end + 3
+            if after < characters.count {
+                if isDigit(characters[after]) { return nil }
+                if ".,".contains(characters[after]), after + 1 < characters.count, isDigit(characters[after + 1]) {
+                    return nil
+                }
+            }
+            return ("\(hour) \(minutes)", after)
+        default:
+            return nil
+        }
     }
 
     /// The most weight sent to sherpa-onnx in one call. Longer text is spoken in pieces.
