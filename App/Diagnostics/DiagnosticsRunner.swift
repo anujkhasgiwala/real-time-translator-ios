@@ -90,6 +90,7 @@ final class DiagnosticsRunner {
                 model: engines.model,
                 voice: engines.voice,
                 preserveNumbers: true,
+                avoidsSlang: true,
                 waitForSpeech: true
             )
         } catch is CancellationError {
@@ -112,7 +113,7 @@ final class DiagnosticsRunner {
             model: engines.modelName,
             backend: settings.backend.rawValue,
             activation: settings.activation.rawValue,
-            prompt: "numbers",
+            prompt: "everyday",
             order: settings.audioFirst ? "audio-first" : "text-first",
             seed: settings.seed,
             voice: "kokoro",
@@ -129,7 +130,7 @@ final class DiagnosticsRunner {
             "Translator Diagnostics",
             "\(environment.date)  \(environment.device)  \(environment.os)",
             "\(engines.modelName)  backend=\(settings.backend.rawValue)  activation=\(settings.activation.rawValue)  "
-                + "prompt=numbers  voice=kokoro",
+                + "prompt=everyday  voice=kokoro",
             "model load \(Format.seconds(engines.modelLoadSeconds))  voice load \(Format.seconds(engines.voiceLoadSeconds))",
             "memory: \(memory.description)",
             "\(results.count) of \(total) fixtures\(results.count < total ? " (stopped)" : "")",

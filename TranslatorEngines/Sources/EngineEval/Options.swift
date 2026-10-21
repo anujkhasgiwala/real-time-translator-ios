@@ -17,6 +17,8 @@ struct Options {
           --backend cpu|gpu                       default: cpu
           --activation automatic|float16|float32  default: automatic
           --svc-prompt                            the svc's exact prompt, without the NUMBERS directive
+          --svc-dialect                           the svc's DIALECT ALIGNMENT directive, which favors idioms
+          --temperature <t>                       sampling temperature (default: 1.0)
           --audio-first                           send the audio before the text
           --seed <n>                              fixed sampler seed (default: a fresh one per phrase)
           --only <id,id,...>                      run only these fixtures
@@ -32,6 +34,7 @@ struct Options {
     var fixtures: URL
     var settings: LiteRTGemmaModel.Settings
     var preserveNumbers = true
+    var avoidsSlang = true
     var only: Set<String> = []
     var repeatCount = 1
     var kokoro: URL?
@@ -45,6 +48,7 @@ struct Options {
         var settings = LiteRTGemmaModel.Settings()
         settings.backend = .cpu  // the phone uses the GPU; on the Mac, the CPU is the reference
         var preserveNumbers = true
+        var avoidsSlang = true
         var only: Set<String> = []
         var repeatCount = 1
         var kokoro: URL?
@@ -79,6 +83,15 @@ struct Options {
                 settings.activation = activation
             case "--svc-prompt":
                 preserveNumbers = false
+                avoidsSlang = false
+            case "--svc-dialect":
+                avoidsSlang = false
+            case "--temperature":
+                let text = try value(of: flag)
+                guard let temperature = Float(text), temperature >= 0 else {
+                    throw UsageError(message: "--temperature needs a number of at least 0")
+                }
+                settings.temperature = temperature
             case "--audio-first":
                 settings.audioFirst = true
             case "--seed":
@@ -120,6 +133,7 @@ struct Options {
             fixtures: fixtures,
             settings: settings,
             preserveNumbers: preserveNumbers,
+            avoidsSlang: avoidsSlang,
             only: only,
             repeatCount: repeatCount,
             kokoro: kokoro,
@@ -130,7 +144,13 @@ struct Options {
     }
 
     /// The prompt, as the header and the record name it.
-    var promptName: String { preserveNumbers ? "numbers" : "svc" }
+    var promptName: String {
+        switch (preserveNumbers, avoidsSlang) {
+        case (false, false): "svc"
+        case (true, false): "numbers"
+        case (_, true): "everyday"
+        }
+    }
     /// The order of the user message's parts, as the header and the record name it.
     var orderName: String { settings.audioFirst ? "audio-first" : "text-first" }
     /// The voice, as the header and the record name it.

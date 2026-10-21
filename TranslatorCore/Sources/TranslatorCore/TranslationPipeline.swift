@@ -96,7 +96,7 @@ public actor TranslationPipeline {
         public var contextSize = ConversationContext.defaultMaxPhrases
         /// The svc's prompt plus the NUMBERS directive, which Gemma 4 E2B needs to keep
         /// times right (docs/phase0-mac-results.md).
-        public var prompts = PromptBuilder(preserveNumbers: true)
+        public var prompts = PromptBuilder(preserveNumbers: true, avoidsSlang: true)
         public var validator = TranslationValidator()
 
         public init(direction: Direction) {

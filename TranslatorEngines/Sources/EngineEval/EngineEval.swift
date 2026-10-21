@@ -106,6 +106,7 @@ struct EngineEval {
         let settings = options.settings
         var header = "\(options.model.lastPathComponent)  backend=\(settings.backend.rawValue)  "
             + "activation=\(settings.activation.rawValue)  prompt=\(options.promptName)  order=\(options.orderName)  "
+            + "temperature=\(settings.temperature)  "
             + "seed=\(settings.seed.map(String.init) ?? "fresh per phrase")  voice=\(options.voiceName)  "
             + "model load \(String(format: "%.1f", modelLoadSeconds)) s"
         if let voiceLoadSeconds {
@@ -157,6 +158,7 @@ struct EngineEval {
                 model: model,
                 voice: voice,
                 preserveNumbers: options.preserveNumbers,
+                avoidsSlang: options.avoidsSlang,
                 waitForSpeech: options.kokoro != nil
             )
         } catch let error as FixtureEvalError {

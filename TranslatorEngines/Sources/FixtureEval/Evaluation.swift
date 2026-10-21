@@ -51,13 +51,14 @@ public func evaluate(
     model: any TranslationModel,
     voice: any SpeechSynthesizer,
     preserveNumbers: Bool,
+    avoidsSlang: Bool = false,
     waitForSpeech: Bool = false,
     timeout: Duration = .seconds(60)
 ) async throws -> FixtureResult {
     var configuration = TranslationPipeline.Configuration(direction: try fixture.direction())
     let audio = try fixture.audio(in: fixturesDirectory)
     configuration.inputSampleRate = audio.sampleRate
-    configuration.prompts = PromptBuilder(preserveNumbers: preserveNumbers)
+    configuration.prompts = PromptBuilder(preserveNumbers: preserveNumbers, avoidsSlang: avoidsSlang)
     let pipeline = TranslationPipeline(model: model, voice: voice, configuration: configuration)
 
     let submitted = ContinuousClock.now
