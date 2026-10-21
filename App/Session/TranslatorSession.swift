@@ -49,7 +49,9 @@ final class TranslatorSession {
     /// measures first audio the same way.
     private(set) var firstAudioSeconds: [Int: Double] = [:]
 
-    private let engines: Engines
+    /// Let go when the session stops, so an ended session left on screen doesn't keep the
+    /// engines loaded.
+    private var engines: Engines?
     /// How many earlier phrases go with each one as context; 0 for none.
     private let contextSize: Int
     private let audio = AudioEngine()
@@ -91,7 +93,7 @@ final class TranslatorSession {
 
     /// Starts listening. When the audio can't start, it throws and leaves nothing running.
     func start() throws {
-        guard !isRunning, pipeline == nil else { return }
+        guard !isRunning, pipeline == nil, let engines else { return }
         try audioSession.activate()
         let blocks: AsyncStream<MicBlock>
         do {
@@ -162,6 +164,8 @@ final class TranslatorSession {
         thermalObserver = nil
         ScreenAwake.release(.session)
         await pipeline?.stop()
+        pipeline = nil
+        engines = nil
     }
 
     /// Pauses listening and speaking. Events keep coming, and their speech queues up and
@@ -228,6 +232,10 @@ final class TranslatorSession {
         if case .speech(let chunk) = event {
             speak(chunk)
         }
+        if case .transcript(let entry) = event {
+            PerfLog.note("phrase \(entry.phraseID): first text \(entry.firstTokenSeconds.map(Format.seconds) ?? "-"), "
+                + "all text \(Format.seconds(entry.modelSeconds)), \(entry.source.count) + \(entry.target.count) characters")
+        }
         board.apply(event)
         if case .fatal(let message) = event {
             Task { await stop(endMessage: message) }
@@ -236,7 +244,9 @@ final class TranslatorSession {
 
     private func speak(_ chunk: SpeechChunk) {
         if firstAudioSeconds[chunk.phraseID] == nil, let submitted = submittedAt[chunk.phraseID] {
-            firstAudioSeconds[chunk.phraseID] = submitted.duration(to: .now).asSeconds
+            let seconds = submitted.duration(to: .now).asSeconds
+            firstAudioSeconds[chunk.phraseID] = seconds
+            PerfLog.note("phrase \(chunk.phraseID): first audio \(Format.seconds(seconds))")
         }
         // When this buffer starts the phone speaking, the phrase being captured ends here.
         if let phrase = capture.speechBufferScheduled() {
@@ -290,6 +300,17 @@ final class TranslatorSession {
 
     private func updateThermalState() {
         let state = ProcessInfo.processInfo.thermalState
+        PerfLog.note("thermal state \(Self.name(of: state))")
         isHot = state == .serious || state == .critical
+    }
+
+    private static func name(of state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: "nominal"
+        case .fair: "fair"
+        case .serious: "serious"
+        case .critical: "critical"
+        @unknown default: "unknown"
+        }
     }
 }

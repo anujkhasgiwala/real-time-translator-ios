@@ -24,7 +24,19 @@ Then, with the iPhone connected by cable and unlocked:
 
 On its first launch the app downloads about 2.9 GB of models (use Wi-Fi), then prepares Gemma for the GPU, which takes about 2 minutes the first time.
 
+The app frees the models whenever it goes to the background, so they don't slow the rest of the phone, and loads them again when it's back on screen. After the first time that takes seconds, while the Start button says "Loading model…".
+
 Settings → "Use earlier phrases as context" is off by default. With it on, E2B on the Mac often repeated the earlier phrases the svc's prompt gives it.
+
+Settings → "Speculative decoding" is experimental and off by default: LiteRT-LM's draft model guesses a few tokens ahead for Gemma to check in one step.
+
+### Performance log
+
+The app prints `[perf]` lines: model loads and frees with the app's memory, each phrase's timings, the thermal state, and main-thread stalls of 250 ms or more. To watch them, launch it from the Mac with its console attached:
+
+```sh
+xcrun devicectl device process launch --console --terminate-existing --device <id> <prefix>.translator
+```
 
 ### Diagnostics from the Mac
 

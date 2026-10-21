@@ -3,6 +3,8 @@ import GemmaEngine
 import KokoroEngine
 import ModelStore
 import Observation
+import os
+import SwiftUI
 import TranslatorCore
 
 /// The app's state: the one `ModelStore`, the downloads, the engines, and the settings
@@ -41,7 +43,9 @@ final class AppModel {
     /// The engines, once every file is ready.
     enum Loading: Equatable {
         case idle
-        case loading(since: Date)
+        /// `isFirstLoad`: LiteRT-LM has no GPU cache for this iPhone yet, so the load takes
+        /// about 2 minutes instead of seconds.
+        case loading(since: Date, isFirstLoad: Bool)
         case failed(String)
         case loaded
     }
@@ -127,22 +131,55 @@ final class AppModel {
         }
     }
 
+    /// Experimental: LiteRT-LM's speculative decoding for Gemma. Off by default. Kept across
+    /// launches, and applies from the next phrase.
+    var usesSpeculativeDecoding: Bool {
+        get { storedSpeculativeDecoding }
+        set {
+            storedSpeculativeDecoding = newValue
+            UserDefaults.standard.set(newValue, forKey: Keys.speculativeDecoding)
+            if let engines {
+                engines.model.usesSpeculativeDecoding = newValue
+            }
+        }
+    }
+
+    /// The Preparing screen is for the first load, which takes minutes, and for a failed
+    /// one. Every other load takes seconds and happens behind Start.
+    var showsPreparing: Bool {
+        switch loading {
+        case .loading(_, let isFirstLoad): isFirstLoad
+        case .failed: true
+        case .idle, .loaded: false
+        }
+    }
+
     private var storedDirection: Direction
     private var storedThreshold: Double
     private var storedUsesContext: Bool
     private var storedTheme: SoundscapeTheme
+    private var storedSpeculativeDecoding: Bool
     @ObservationIgnored private var didLaunch = false
     @ObservationIgnored private var didRunLaunchDiagnostics = false
     @ObservationIgnored private var downloadTask: Task<Void, Never>?
-    /// Made once, from a verified pack, and kept until the pack is deleted: each voice
-    /// loads its own 330 MB, and espeak-ng starts only once per process.
+    /// Made from a verified pack, and kept until Translator goes to the background or the
+    /// pack is deleted. espeak-ng starts only once per process, and stays for later voices.
     @ObservationIgnored private var voice: (voice: SherpaKokoroVoice, seconds: Double)?
+    @ObservationIgnored private var isInBackground = false
+    /// A session stopping because Translator left the screen. The engines are freed after it.
+    @ObservationIgnored private var sessionStop: Task<Void, Never>?
+    /// The last unload, which a load waits for.
+    @ObservationIgnored private var unload: Task<Void, Never>?
+    #if os(iOS)
+    @ObservationIgnored private let stallWatch = StallWatch()
+    #endif
 
     private enum Keys {
         static let direction = "direction"
         static let threshold = "micThreshold"
         static let usesContext = "usesContext"
         static let theme = "theme"
+        static let speculativeDecoding = "speculativeDecoding"
     }
 
     init() {
@@ -152,6 +189,7 @@ final class AppModel {
         storedThreshold = min(max(threshold, Self.thresholdRange.lowerBound), Self.thresholdRange.upperBound)
         storedUsesContext = UserDefaults.standard.object(forKey: Keys.usesContext) as? Bool ?? false
         storedTheme = UserDefaults.standard.string(forKey: Keys.theme).flatMap(SoundscapeTheme.init(rawValue:)) ?? .neon
+        storedSpeculativeDecoding = UserDefaults.standard.bool(forKey: Keys.speculativeDecoding)
     }
 
     // MARK: Files
@@ -160,6 +198,10 @@ final class AppModel {
     func launch() async {
         guard !didLaunch else { return }
         didLaunch = true
+        #if os(iOS)
+        stallWatch.context = { [weak self] in self?.activity ?? "" }
+        stallWatch.start()
+        #endif
         await checkFiles()
         if setup == .ready {
             await loadEngines()
@@ -246,13 +288,17 @@ final class AppModel {
 
     // MARK: Engines
 
-    /// Loads the voice, then Gemma. A failure shows on the Preparing screen, with Retry.
+    /// Loads the voice and Gemma side by side. A failure shows on the Preparing screen, with
+    /// Retry.
     func loadEngines() async {
-        guard setup == .ready, engines == nil else { return }
+        guard setup == .ready, engines == nil, !isInBackground else { return }
         if case .loading = loading { return }
-        loading = .loading(since: .now)
+        let cacheDirectory = store.folder(for: Self.gemmaPack).appending(path: "litert-cache", directoryHint: .isDirectory)
+        loading = .loading(since: .now, isFirstLoad: Self.isEmptyFolder(cacheDirectory))
         ScreenAwake.hold(.loading)
         defer { ScreenAwake.release(.loading) }
+        // Two copies at once would take twice the memory, so the last unload finishes first.
+        await unload?.value
         do {
             // sherpa-onnx ends the process on some corrupt files instead of throwing, so the
             // voice is made only from a verified pack. An unchecked one would crash every
@@ -262,12 +308,13 @@ final class AppModel {
                 await checkFiles()
                 return
             }
-            let voice = try await loadedVoice()
             guard let file = Self.gemmaPack.files.first else { throw AppError.missingResource(Self.gemmaPack.id) }
-            let model = try await Engines.loadModel(
-                store.location(of: file, in: Self.gemmaPack),
-                cacheDirectory: store.folder(for: Self.gemmaPack).appending(path: "litert-cache", directoryHint: .isDirectory)
-            )
+            let modelURL = store.location(of: file, in: Self.gemmaPack)
+            // The voice is CPU work, so it overlaps Gemma's file reads and GPU setup.
+            async let voiceLoad = loadedVoice()
+            async let modelLoad = Engines.loadModel(modelURL, cacheDirectory: cacheDirectory)
+            let (voice, model) = try await (voiceLoad, modelLoad)
+            model.model.usesSpeculativeDecoding = usesSpeculativeDecoding
             engines = Engines(
                 model: model.model,
                 voice: voice.voice,
@@ -276,8 +323,20 @@ final class AppModel {
                 voiceLoadSeconds: voice.seconds
             )
             loading = .loaded
+            PerfLog.noteMemory("engines loaded: Gemma \(Format.seconds(model.seconds)), voice \(Format.seconds(voice.seconds))")
         } catch {
-            loading = .failed(describe(error))
+            // The GPU is off limits in the background, so a load that failed there is tried
+            // again when Translator is back on screen.
+            loading = isInBackground ? .idle : .failed(describe(error))
+            PerfLog.note("engines failed to load: \(describe(error))")
+            if isInBackground {
+                unloadEngines()  // the voice, if it loaded
+            }
+            return
+        }
+        if isInBackground {
+            // Translator left the screen during the load.
+            unloadEngines()
             return
         }
         if Self.runsDiagnosticsAtLaunch, !didRunLaunchDiagnostics {
@@ -291,6 +350,47 @@ final class AppModel {
         guard case .failed = loading else { return }
         loading = .idle
         Task { await loadEngines() }
+    }
+
+    /// Frees Gemma and the voice: they hold about 2 GB, and an app that size slows the rest
+    /// of the phone even while it's suspended. A session that's stopping still holds them,
+    /// so they go once it has stopped. The last reference goes on a background thread,
+    /// since LiteRT-LM's teardown takes a moment, with time asked of iOS to finish.
+    private func unloadEngines() {
+        guard engines != nil || voice != nil else { return }
+        let models = (engines, voice)
+        engines = nil
+        voice = nil
+        // A load still running sets its own state when it ends.
+        if case .loaded = loading {
+            loading = .idle
+        }
+        let stopping = sessionStop
+        // Taken out in the task, so they're let go there, not wherever the task ends up freed.
+        let held = OSAllocatedUnfairLock(initialState: Optional(models))
+        let freeing = Task.detached(priority: .utility) {
+            await stopping?.value
+            let taken = held.withLock { models in
+                defer { models = nil }
+                return models
+            }
+            withExtendedLifetime(taken) {}
+        }
+        #if os(iOS)
+        let time = BackgroundTime("Free the models")
+        #endif
+        unload = Task {
+            await freeing.value
+            PerfLog.noteMemory("engines freed")
+            #if os(iOS)
+            time.end()
+            #endif
+        }
+    }
+
+    /// Whether `folder` is missing or empty, as LiteRT-LM's cache is before the first load.
+    private nonisolated static func isEmptyFolder(_ folder: URL) -> Bool {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).isEmpty
     }
 
     /// The voice, made the first time it's needed.
@@ -319,6 +419,7 @@ final class AppModel {
         do {
             try session.start()
             self.session = session
+            PerfLog.noteMemory("session started, speculative decoding \(usesSpeculativeDecoding ? "on" : "off")")
         } catch {
             startError = describe(error)
         }
@@ -332,13 +433,45 @@ final class AppModel {
     }
 
     /// iOS allows no GPU work in the background, so a session, or a Diagnostics run, ends
-    /// when the scene stops being active.
-    func sceneChanged(isActive: Bool) {
-        guard !isActive else { return }
-        if let session, session.isRunning {
-            Task { await session.stop(endMessage: "The session ended when Translator left the screen.") }
+    /// when the scene stops being active. In the background the engines are freed too, and
+    /// they load again when Translator is back on screen.
+    func sceneChanged(to phase: ScenePhase) {
+        switch phase {
+        case .active:
+            isInBackground = false
+            #if os(iOS)
+            stallWatch.start()
+            #endif
+            Task { await loadEngines() }
+        case .inactive:
+            stopWork()
+        case .background:
+            isInBackground = true
+            #if os(iOS)
+            stallWatch.stop()
+            #endif
+            stopWork()
+            unloadEngines()
+        @unknown default:
+            break
+        }
+    }
+
+    private func stopWork() {
+        if let session, session.isRunning, sessionStop == nil {
+            sessionStop = Task {
+                await session.stop(endMessage: "The session ended when Translator left the screen.")
+                sessionStop = nil
+            }
         }
         diagnostics.stop()
+    }
+
+    /// What the app is doing, for the stall notes.
+    private var activity: String {
+        if case .loading = loading { return "while loading the models" }
+        if let session, session.isRunning { return "during a session, \(session.status)" }
+        return ""
     }
 
     /// Runs Diagnostics with the loaded engines. Never during a session.

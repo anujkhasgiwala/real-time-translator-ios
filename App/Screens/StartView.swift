@@ -78,13 +78,24 @@ struct StartView: View {
             Button {
                 Task { await start() }
             } label: {
-                Text("Start")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
+                Group {
+                    if model.engines == nil {
+                        // A load after the first takes seconds: the model is freed whenever
+                        // Translator goes to the background.
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("Loading model…")
+                        }
+                    } else {
+                        Text("Start")
+                    }
+                }
+                .font(.headline)
+                .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(isStarting || permission == .denied || model.diagnostics.isRunning)
+            .disabled(model.engines == nil || isStarting || permission == .denied || model.diagnostics.isRunning)
         }
         .padding()
     }
@@ -93,7 +104,7 @@ struct StartView: View {
     private var microphone: some View {
         switch permission {
         case .granted:
-            Label("Translator can use the microphone", systemImage: "mic.fill")
+            Label("Translator uses the microphone", systemImage: "mic.fill")
         case .denied:
             VStack(alignment: .leading, spacing: 8) {
                 Label("Microphone access is off", systemImage: "mic.slash.fill")

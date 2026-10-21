@@ -1,15 +1,15 @@
 import SwiftUI
 
-/// "Preparing model…" while the engines load, with the time so far: the first load
-/// builds LiteRT-LM's GPU cache and takes about 2 minutes. A failure shows here, with
-/// Retry.
+/// "Preparing model…" during the first load, with the time so far: it builds LiteRT-LM's
+/// GPU cache and takes about 2 minutes. Later loads take seconds and wait behind Start
+/// instead. A failure shows here, with Retry.
 struct PreparingView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         VStack(spacing: 20) {
             switch model.loading {
-            case .loading(let since):
+            case .loading(let since, _):
                 ProgressView()
                     .controlSize(.large)
                 Text("Preparing model…")

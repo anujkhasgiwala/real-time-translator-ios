@@ -1,5 +1,6 @@
 import Foundation
 import LiteRTLM
+import os
 import TranslatorCore
 
 /// Gemma 4 (E2B or E4B, a `.litertlm` file) on LiteRT-LM, as the pipeline's
@@ -63,6 +64,15 @@ public final class LiteRTGemmaModel: TranslationModel {
 
     public let settings: Settings
     private let engine: Engine
+    private let speculativeDecoding = OSAllocatedUnfairLock(initialState: false)
+
+    /// Whether the next phrases use LiteRT-LM's speculative decoding (experimental): the
+    /// model's multi-token drafter guesses a few tokens ahead and Gemma checks them in one
+    /// step. LiteRT-LM loads the drafter the first time it's used. Off by default.
+    public var usesSpeculativeDecoding: Bool {
+        get { speculativeDecoding.withLock { $0 } }
+        set { speculativeDecoding.withLock { $0 = newValue } }
+    }
 
     private init(engine: Engine, settings: Settings) {
         self.engine = engine
@@ -124,7 +134,9 @@ public final class LiteRTGemmaModel: TranslationModel {
                     temperature: settings.temperature,
                     seed: settings.samplerSeed()
                 ),
-                thinkingConfig: ThinkingConfig(enableThinking: false)
+                thinkingConfig: ThinkingConfig(enableThinking: false),
+                // Always explicit: once the drafter has loaded, nil would keep using it.
+                enableSpeculativeDecoding: usesSpeculativeDecoding
             )),
             cancel: { try? $0.cancel() }
         )

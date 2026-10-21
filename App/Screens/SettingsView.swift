@@ -20,6 +20,11 @@ struct SettingsView: View {
                 Text("When on, Gemma hears each phrase with the session's last 10, as the web app's server does. It's off by default because Gemma 4 E2B often repeats them in its answer. It applies from the next Start.")
             }
             Section {
+                Toggle("Speculative decoding", isOn: $model.usesSpeculativeDecoding)
+            } footer: {
+                Text("Experimental. Gemma's draft model guesses a few words ahead and Gemma checks them in one step, which can make answers faster. The first phrase with it on takes longer while the draft model loads. It applies from the next phrase.")
+            }
+            Section {
                 ForEach(storage) { item in
                     LabeledContent(item.name, value: Format.bytes(item.bytes))
                 }
