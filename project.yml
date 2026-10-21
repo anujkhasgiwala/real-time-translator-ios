@@ -1,0 +1,87 @@
+# XcodeGen spec for the iPhone app. `scripts/app.sh generate` turns it into
+# Translator.xcodeproj and Config/Info.plist, neither of which is committed.
+name: Translator
+
+options:
+  deploymentTarget:
+    iOS: "17.0"
+  developmentLanguage: en
+  createIntermediateGroups: true
+
+# Bundle id prefix and team id: Config/App.xcconfig, which includes the
+# untracked Config/Local.xcconfig.
+configFiles:
+  Debug: Config/App.xcconfig
+  Release: Config/App.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+
+packages:
+  TranslatorCore:
+    path: TranslatorCore
+  TranslatorEngines:
+    path: TranslatorEngines
+
+targets:
+  Translator:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: App
+      # Folder references, so the subfolders survive in the bundle: Kokoro reads
+      # espeak-ng-data/ as a tree, and FixtureEval reads Fixtures/wav/<id>.wav.
+      - path: Vendor/espeak-ng-data
+        type: folder
+        buildPhase: resources
+      - path: Fixtures
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: TranslatorCore
+        product: TranslatorCore
+      - package: TranslatorEngines
+        product: GemmaEngine
+      - package: TranslatorEngines
+        product: KokoroEngine
+      - package: TranslatorEngines
+        product: ModelStore
+      - package: TranslatorEngines
+        product: FixtureEval
+    info:
+      path: Config/Info.plist
+      properties:
+        CFBundleDisplayName: Translator
+        CFBundleShortVersionString: "0.1"
+        CFBundleVersion: "1"
+        LSRequiresIPhoneOS: true
+        NSMicrophoneUsageDescription: Translator listens to the person speaking so it can translate them. The audio stays on this iPhone.
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        # Diagnostics writes its results to Documents; these two show that folder
+        # in the Files app, under On My iPhone → Translator.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).translator
+        DEVELOPMENT_TEAM: $(DEVELOPMENT_TEAM)
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: Apple Development
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+        # No increased-memory entitlement yet: a free Personal Team may reject it,
+        # and E2B fits the default limit.
+    scheme:
+      # Off by default. Turn it on in the scheme, or pass it to devicectl, to run
+      # Diagnostics as soon as the engines have loaded.
+      commandLineArguments:
+        "-runDiagnostics": false

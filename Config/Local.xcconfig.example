@@ -1,0 +1,11 @@
+// Copy this file to Config/Local.xcconfig (git-ignored) and fill in both values.
+
+// Your team id: ten characters. With a free Apple ID it's your Personal Team's.
+// Add the Apple ID in Xcode → Settings → Accounts, then find the id with
+//   defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier
+// (look for teamID), or as the OU of your "Apple Development" certificate:
+//   security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject
+DEVELOPMENT_TEAM = ABCDE12345
+
+// A reverse-DNS prefix of your own. The app's bundle id is <prefix>.translator.
+BUNDLE_ID_PREFIX = com.yourname

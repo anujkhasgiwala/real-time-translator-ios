@@ -1,0 +1,12 @@
+// Build settings for the Translator app, applied to its Debug and Release
+// configurations by project.yml.
+//
+// Signing lives in Config/Local.xcconfig, which isn't committed. Copy
+// Config/Local.xcconfig.example there and fill in your team id and a bundle id
+// prefix of your own.
+
+// Bundle ids are unique across Apple, so this placeholder won't register.
+BUNDLE_ID_PREFIX = com.example
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"
