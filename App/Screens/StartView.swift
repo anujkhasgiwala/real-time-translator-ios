@@ -86,6 +86,11 @@ struct StartView: View {
                             ProgressView()
                             Text("Loading model…")
                         }
+                    } else if isStarting {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("Starting…")
+                        }
                     } else {
                         Text("Start")
                     }
@@ -134,6 +139,6 @@ struct StartView: View {
             permission = AVAudioApplication.shared.recordPermission
         }
         guard permission == .granted else { return }
-        model.startSession()
+        await model.startSession()
     }
 }

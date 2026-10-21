@@ -166,6 +166,10 @@ final class AppModel {
     /// pack is deleted. espeak-ng starts only once per process, and stays for later voices.
     @ObservationIgnored private var voice: (voice: SherpaKokoroVoice, seconds: Double)?
     @ObservationIgnored private var isInBackground = false
+    /// Translator is on screen and can take input: not behind Control Center, a call or the
+    /// app switcher.
+    @ObservationIgnored private var isSceneActive = true
+    @ObservationIgnored private var isStartingSession = false
     /// A session stopping because Translator left the screen. The engines are freed after it.
     @ObservationIgnored private var sessionStop: Task<Void, Never>?
     /// The last unload, which a load waits for.
@@ -407,9 +411,12 @@ final class AppModel {
     // MARK: Sessions
 
     /// Starts a session in the current direction, with a new pipeline around the loaded
-    /// engines. The caller has the mic permission.
-    func startSession() {
-        guard let engines, session == nil, !diagnostics.isRunning else { return }
+    /// engines. The caller has the mic permission. The audio takes a moment to start; if
+    /// Translator leaves the screen meanwhile, the session stops again.
+    func startSession() async {
+        guard let engines, session == nil, !isStartingSession, !diagnostics.isRunning else { return }
+        isStartingSession = true
+        defer { isStartingSession = false }
         let session = TranslatorSession(
             direction: direction,
             engines: engines,
@@ -417,12 +424,17 @@ final class AppModel {
             contextSize: usesContext ? ConversationContext.defaultMaxPhrases : 0
         )
         do {
-            try session.start()
-            self.session = session
-            PerfLog.noteMemory("session started, speculative decoding \(usesSpeculativeDecoding ? "on" : "off")")
+            try await session.start()
         } catch {
             startError = describe(error)
+            return
         }
+        guard isSceneActive else {
+            await session.stop()
+            return
+        }
+        self.session = session
+        PerfLog.noteMemory("session started, context \(usesContext ? "on" : "off"), speculative decoding \(usesSpeculativeDecoding ? "on" : "off")")
     }
 
     /// The Stop button, or Done once a session ended on its own: back to Start.
@@ -436,6 +448,7 @@ final class AppModel {
     /// when the scene stops being active. In the background the engines are freed too, and
     /// they load again when Translator is back on screen.
     func sceneChanged(to phase: ScenePhase) {
+        isSceneActive = phase == .active
         switch phase {
         case .active:
             isInBackground = false

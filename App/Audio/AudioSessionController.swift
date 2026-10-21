@@ -24,17 +24,24 @@ final class AudioSessionController {
     private var observers: [any NSObjectProtocol] = []
 
     #if os(iOS)
-    /// Sets the category and activates the session, again after an interruption too.
-    func activate() throws {
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
-        try session.setActive(true)
+    /// Sets the category and activates the session, again after an interruption too. Both
+    /// block for a while, so they run on `AudioControl`'s queue.
+    func activate() async throws {
+        try await AudioControl.run {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
+            try session.setActive(true)
+        }
         observe()
     }
 
+    /// Deactivates the session on `AudioControl`'s queue, without waiting: a session that
+    /// activates later queues up behind it.
     func deactivate() {
         stopObserving()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        AudioControl.queue.async {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     /// The handlers run on the posting thread and hand the event to the main actor, so the
@@ -68,7 +75,7 @@ final class AudioSessionController {
         ]
     }
     #else
-    func activate() throws {}
+    func activate() async throws {}
 
     func deactivate() {
         stopObserving()

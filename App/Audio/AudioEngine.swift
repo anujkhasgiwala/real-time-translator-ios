@@ -24,15 +24,16 @@ enum AudioEngineError: LocalizedError {
 /// - **Levels** for the visualizer, written by taps and read on the main actor.
 ///
 /// Make one per session. Everything runs on the main actor except the taps and the
-/// completions, which AVAudioEngine calls on its own threads; they touch only what's
-/// handed to them.
+/// completions, which AVAudioEngine calls on its own threads and which touch only what's
+/// handed to them, and the setup and teardown, which block for hundreds of milliseconds
+/// and run on `AudioControl`'s queue.
 @MainActor
 final class AudioEngine {
     /// The mic's rate after conversion: the rate PhraseSegmenter and the pipeline's
     /// `inputSampleRate` share.
-    static let micSampleRate = 16_000
+    nonisolated static let micSampleRate = 16_000
     /// Kokoro's rate.
-    static let playbackSampleRate = 24_000
+    nonisolated static let playbackSampleRate = 24_000
 
     /// Called when the system stops the engine, as a route or format change can.
     var onStopped: (() -> Void)?
@@ -40,8 +41,9 @@ final class AudioEngine {
     var micLevel: Double { micMeter.value }
     var playbackLevel: Double { playbackMeter.value }
 
-    private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
+    private let nodes = Nodes()
+    private var engine: AVAudioEngine { nodes.engine }
+    private var player: AVAudioPlayerNode { nodes.player }
     private let playbackFormat = AVAudioFormat(standardFormatWithSampleRate: Double(AudioEngine.playbackSampleRate), channels: 1)!
     private let micMeter = LevelMeter()
     private let playbackMeter = LevelMeter()
@@ -50,26 +52,40 @@ final class AudioEngine {
     private var isStarted = false
 
     /// Starts capture and playback, and returns the mic's blocks. The stream ends on `stop()`.
-    func start() throws -> AsyncStream<MicBlock> {
+    /// The setup runs on `AudioControl`'s queue, voice processing taking most of its time;
+    /// nothing on the main actor touches the engine until it's done.
+    func start() async throws -> AsyncStream<MicBlock> {
         precondition(!isStarted && micSink == nil, "an AudioEngine starts once")
-        // Before the engine starts, and before the mic's format is read: voice processing
-        // changes the format, and can give it more than one channel.
-        try engine.inputNode.setVoiceProcessingEnabled(true)
         let (blocks, sink) = AsyncStream.makeStream(of: MicBlock.self, bufferingPolicy: .bufferingNewest(100))
         micSink = sink
+        let nodes = nodes
+        let playbackFormat = playbackFormat
+        let micMeter = micMeter
+        let playbackMeter = playbackMeter
         do {
-            try installMicTap()
-            engine.attach(player)
-            engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
-            // No format: the player's output is connected, so the tap takes the bus's own.
-            player.installTap(onBus: 0, bufferSize: 2_400, format: nil, block: Self.levelTap(playbackMeter))
-            engine.prepare()
-            try engine.start()
-        } catch {
-            engine.inputNode.removeTap(onBus: 0)
-            if player.engine != nil {
-                player.removeTap(onBus: 0)
+            try await AudioControl.run {
+                let engine = nodes.engine
+                let player = nodes.player
+                // Before the engine starts, and before the mic's format is read: voice
+                // processing changes the format, and can give it more than one channel.
+                try engine.inputNode.setVoiceProcessingEnabled(true)
+                do {
+                    try Self.installMicTap(on: engine, sink: sink, meter: micMeter)
+                    engine.attach(player)
+                    engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
+                    // No format: the player's output is connected, so the tap takes the bus's own.
+                    player.installTap(onBus: 0, bufferSize: 2_400, format: nil, block: Self.levelTap(playbackMeter))
+                    engine.prepare()
+                    try engine.start()
+                } catch {
+                    engine.inputNode.removeTap(onBus: 0)
+                    if player.engine != nil {
+                        player.removeTap(onBus: 0)
+                    }
+                    throw error
+                }
             }
+        } catch {
             sink.finish()
             micSink = nil
             throw error
@@ -141,8 +157,9 @@ final class AudioEngine {
         player.play()
     }
 
-    /// Stops everything and ends the mic's stream. The completions of buffers not yet
-    /// heard fire now.
+    /// Stops everything and ends the mic's stream. The teardown blocks, so it's queued on
+    /// `AudioControl`'s queue without waiting; the completions of buffers not yet heard
+    /// fire there, as the player stops.
     func stop() {
         guard isStarted else { return }
         isStarted = false
@@ -150,18 +167,29 @@ final class AudioEngine {
             NotificationCenter.default.removeObserver(configurationObserver)
         }
         configurationObserver = nil
-        player.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        player.removeTap(onBus: 0)
-        engine.stop()
         micSink?.finish()
         micSink = nil
         micMeter.value = 0
         playbackMeter.value = 0
+        let nodes = nodes
+        AudioControl.queue.async {
+            nodes.player.stop()
+            nodes.engine.inputNode.removeTap(onBus: 0)
+            nodes.player.removeTap(onBus: 0)
+            nodes.engine.stop()
+        }
     }
 
     private func installMicTap() throws {
         guard let sink = micSink else { return }
+        try Self.installMicTap(on: engine, sink: sink, meter: micMeter)
+    }
+
+    private nonisolated static func installMicTap(
+        on engine: AVAudioEngine,
+        sink: AsyncStream<MicBlock>.Continuation,
+        meter: LevelMeter
+    ) throws {
         let input = engine.inputNode
         let hardware = input.inputFormat(forBus: 0)
         guard hardware.sampleRate > 0, hardware.channelCount > 0 else { throw AudioEngineError.noMicrophone }
@@ -172,7 +200,7 @@ final class AudioEngine {
             onBus: 0,
             bufferSize: AVAudioFrameCount(hardware.sampleRate / 10),
             format: nil,
-            block: Self.micTap(converter: MicConverter(sampleRate: Self.micSampleRate), sink: sink, meter: micMeter)
+            block: micTap(converter: MicConverter(sampleRate: micSampleRate), sink: sink, meter: meter)
         )
     }
 
@@ -203,6 +231,30 @@ final class AudioEngine {
         { buffer, _ in
             guard let channel = buffer.floatChannelData?[0] else { return }
             meter.value = PCM.rms(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+        }
+    }
+}
+
+/// The engine and its player. `AudioControl`'s queue sets them up and tears them down,
+/// and the main actor never uses them at the same time: it waits for the setup, and
+/// touches nothing once the teardown is queued.
+private final class Nodes: @unchecked Sendable {
+    let engine = AVAudioEngine()
+    let player = AVAudioPlayerNode()
+}
+
+/// The one serial queue for the audio calls that block: activating and deactivating the
+/// session, and starting and stopping the engine. They take hundreds of milliseconds, too
+/// long for the main thread, and one queue keeps them in order.
+enum AudioControl {
+    static let queue = DispatchQueue(label: "AudioControl", qos: .userInitiated)
+
+    /// Runs `work` on the queue and waits for it.
+    static func run<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                continuation.resume(with: Result { try work() })
+            }
         }
     }
 }

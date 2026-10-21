@@ -62,6 +62,8 @@ final class TranslatorSession {
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var submittedAt: [Int: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var thermalObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var isStarting = false
+    @ObservationIgnored private var isResuming = false
 
     init(direction: Direction, engines: Engines, silenceThreshold: Double, contextSize: Int) {
         self.direction = direction
@@ -92,12 +94,15 @@ final class TranslatorSession {
     }
 
     /// Starts listening. When the audio can't start, it throws and leaves nothing running.
-    func start() throws {
-        guard !isRunning, pipeline == nil, let engines else { return }
-        try audioSession.activate()
+    /// The audio's setup takes a moment, off the main thread.
+    func start() async throws {
+        guard !isRunning, !isStarting, pipeline == nil, let engines else { return }
+        isStarting = true
+        defer { isStarting = false }
+        try await audioSession.activate()
         let blocks: AsyncStream<MicBlock>
         do {
-            blocks = try audio.start()
+            blocks = try await audio.start()
         } catch {
             audioSession.deactivate()
             throw error
@@ -190,10 +195,14 @@ final class TranslatorSession {
         resumeError = nil
     }
 
-    func resume() {
-        guard isRunning, pauseReason != nil else { return }
+    func resume() async {
+        guard isRunning, pauseReason != nil, !isResuming else { return }
+        isResuming = true
+        defer { isResuming = false }
         do {
-            try audioSession.activate()
+            try await audioSession.activate()
+            // Stopped while the audio session came back.
+            guard isRunning, pauseReason != nil else { return }
             try audio.resume()
             pauseReason = nil
             resumeError = nil
@@ -206,7 +215,7 @@ final class TranslatorSession {
         if pauseReason == nil {
             pause()
         } else {
-            resume()
+            Task { await resume() }
         }
     }
 
