@@ -112,8 +112,8 @@ final class AppModel {
     }
 
     /// Whether each phrase goes to Gemma with the session's last 10 phrases as context, as
-    /// the svc does. Off by default: on the Mac, E2B often repeated that context in its
-    /// answer. Kept across launches.
+    /// the svc does. On by default: the pipeline's prompt marks them as reference only, so
+    /// E2B no longer repeats them in its answer. Kept across launches.
     var usesContext: Bool {
         get { storedUsesContext }
         set {
@@ -191,7 +191,7 @@ final class AppModel {
         storedDirection = saved.flatMap { $0.source == $0.target ? nil : $0 } ?? Direction(source: .english, target: .spanish)
         let threshold = UserDefaults.standard.object(forKey: Keys.threshold) as? Double ?? Self.defaultThreshold
         storedThreshold = min(max(threshold, Self.thresholdRange.lowerBound), Self.thresholdRange.upperBound)
-        storedUsesContext = UserDefaults.standard.object(forKey: Keys.usesContext) as? Bool ?? false
+        storedUsesContext = UserDefaults.standard.object(forKey: Keys.usesContext) as? Bool ?? true
         storedTheme = UserDefaults.standard.string(forKey: Keys.theme).flatMap(SoundscapeTheme.init(rawValue:)) ?? .neon
         storedSpeculativeDecoding = UserDefaults.standard.bool(forKey: Keys.speculativeDecoding)
     }

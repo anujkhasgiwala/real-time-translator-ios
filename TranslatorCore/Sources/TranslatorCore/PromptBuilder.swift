@@ -1,5 +1,6 @@
 /// Builds the (system, user) prompt pair for one phrase. A 1:1 port of the svc's
-/// PromptBuilder, plus one optional directive (`preserveNumbers`). The output format
+/// PromptBuilder, plus three options of the app's own (`preserveNumbers`,
+/// `avoidsSlang` and `contextStyle`), each off by default. The output format
 /// it asks for (a transcript line, then a "<Target>: <translation>" line) is what
 /// TranslationParser depends on, so keep the two in sync.
 public struct PromptBuilder: Sendable {
@@ -14,12 +15,32 @@ public struct PromptBuilder: Sendable {
     /// any speaker knows. Not in the svc: on the phone, Gemma 4 E2B turned "How are you?"
     /// into the Mexican slang "¿Qué onda?". Off by default, so the prompt stays svc-exact.
     public let avoidsSlang: Bool
+    /// How the earlier phrases go into the user prompt.
+    public let contextStyle: ContextStyle
 
-    public init(truncateChars: Int = 200, preserveNumbers: Bool = false, avoidsSlang: Bool = false) {
+    /// - `svc`: the svc's. "Previous Context:" after the task, with the phrases in the
+    ///   answer's own "English: …" form, which E2B often carries on into its answer.
+    /// - `separated`: the phrases as quoted pairs, marked as reference only, then a task
+    ///   that names the new audio as the only thing to interpret. Not in the svc. On the
+    ///   Mac, four-phrase sessions with E2B repeated an earlier phrase in 22 of 29 later
+    ///   answers with `svc`, and in none of 30 with this.
+    ///
+    /// With no earlier phrases, both give the svc's prompt.
+    public enum ContextStyle: Sendable {
+        case svc, separated
+    }
+
+    public init(
+        truncateChars: Int = 200,
+        preserveNumbers: Bool = false,
+        avoidsSlang: Bool = false,
+        contextStyle: ContextStyle = .svc
+    ) {
         precondition(truncateChars >= 0, "truncateChars must not be negative")
         self.truncateChars = truncateChars
         self.preserveNumbers = preserveNumbers
         self.avoidsSlang = avoidsSlang
+        self.contextStyle = contextStyle
     }
 
     public func build(context: [Phrase], direction: Direction) -> (system: String, user: String) {
@@ -48,6 +69,13 @@ public struct PromptBuilder: Sendable {
     func userPrompt(context: [Phrase], direction: Direction) -> String {
         let source = direction.source.rawValue
         let target = direction.target.rawValue
+        if contextStyle == .separated, !context.isEmpty {
+            let pairs = context.map { "- \"\(truncate($0.sourceText))\" → \"\(truncate($0.targetText))\"" }
+            return "Previous Context (earlier in this conversation, for reference only):\n"
+                + pairs.joined(separator: "\n")
+                + "\n\nInterpret only this new \(source) audio into \(target) using the required two-line format. "
+                + "Use the Previous Context only to understand it: never repeat or translate the Previous Context."
+        }
         var lines: [String] = []
         for phrase in context {
             lines.append("\(source): \(truncate(phrase.sourceText))")

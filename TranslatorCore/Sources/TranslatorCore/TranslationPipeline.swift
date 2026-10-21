@@ -94,9 +94,11 @@ public actor TranslationPipeline {
         /// for good. On the Mac, Gemma takes 1–3 s a phrase.
         public var modelTimeout = Duration.seconds(30)
         public var contextSize = ConversationContext.defaultMaxPhrases
-        /// The svc's prompt plus the NUMBERS directive, which Gemma 4 E2B needs to keep
-        /// times right (docs/phase0-mac-results.md).
-        public var prompts = PromptBuilder(preserveNumbers: true, avoidsSlang: true)
+        /// The svc's prompt with the app's three options, each for something Gemma 4 E2B
+        /// gets wrong otherwise: the NUMBERS directive keeps times right
+        /// (docs/phase0-mac-results.md), everyday words keep out slang like "¿Qué onda?",
+        /// and the earlier phrases, kept apart as reference, stay out of the answer.
+        public var prompts = PromptBuilder(preserveNumbers: true, avoidsSlang: true, contextStyle: .separated)
         public var validator = TranslationValidator()
 
         public init(direction: Direction) {
@@ -202,8 +204,7 @@ public actor TranslationPipeline {
         emit(.translating(phraseID: phrase.id))
 
         let direction = configuration.direction
-        let earlier = context.phrases(for: direction)
-        let prompts = configuration.prompts.build(context: earlier, direction: direction)
+        let prompts = configuration.prompts.build(context: context.phrases(for: direction), direction: direction)
         let wav = WAVEncoder.encode(phrase.samples, sampleRate: configuration.inputSampleRate)
 
         let stream = model.translate(audioWAV: wav, systemPrompt: prompts.system, userPrompt: prompts.user)
@@ -232,22 +233,20 @@ public actor TranslationPipeline {
             return
         }
 
-        // The context is for Gemma: what it repeats from it isn't shown, spoken or remembered.
-        let (source, target) = ContextEcho.strip(source: parsed.source, target: parsed.target, context: earlier)
-        let isValid = configuration.validator.isValid(source: source, target: target)
+        let isValid = configuration.validator.isValid(source: parsed.source, target: parsed.target)
         emit(.transcript(TranscriptEntry(
             phraseID: phrase.id,
-            source: source,
-            target: target,
+            source: parsed.source,
+            target: parsed.target,
             isValid: isValid,
             firstTokenSeconds: firstTokenSeconds,
             modelSeconds: modelSeconds
         )))
         // Remember before speaking, so the next phrase already has this one as context.
         if isValid {
-            context.append(Phrase(sourceText: source, targetText: target), for: direction)
+            context.append(Phrase(sourceText: parsed.source, targetText: parsed.target), for: direction)
         }
-        speechSink?.yield(PendingSpeech(phraseID: phrase.id, text: target))
+        speechSink?.yield(PendingSpeech(phraseID: phrase.id, text: parsed.target))
     }
 
     /// Reads the model's whole answer, or throws `ModelTimeout` once `timeout` has
