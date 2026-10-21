@@ -123,11 +123,14 @@ def use(entry):
     if not entry["paired"] or not entry["udid"]:
         sys.exit(f"app.sh: {name} isn't paired with this Mac. Unlock it, open Xcode → Window → Devices and "
                  "Simulators, and tap Trust on the phone, then try again.")
-    if entry["developer_mode"] == "disabled":
-        sys.exit(f"app.sh: Developer Mode is off on {name}. Turn it on in Settings → Privacy & Security → Developer "
-                 "Mode, at the bottom; the phone restarts, and asks once more after you unlock it. Then try again.")
+    developer_mode = ("Developer Mode is on in Settings → Privacy & Security → Developer Mode, at the bottom. "
+                      "Turning it on restarts the phone, which asks once more after you unlock it")
+    # An unreachable phone's Developer Mode status is the last one seen, so reachability comes first.
     if entry["state"] == "unavailable":
-        sys.exit(f"app.sh: {name} is paired but can't be reached. Connect it with a cable and unlock it, then try again.")
+        sys.exit(f"app.sh: {name} is paired, but this Mac can't reach it. Connect it with a cable, unlock it, and check "
+                 f"that {developer_mode}. Then try again.")
+    if entry["developer_mode"] == "disabled":
+        sys.exit(f"app.sh: Developer Mode is off on {name}. Check that {developer_mode}. Then try again.")
     print(entry["udid"], entry["name"], sep="\t")
     sys.exit(0)
 
@@ -148,6 +151,10 @@ iphones = [
 if len(iphones) == 1:
     use(iphones[0])
 elif not iphones:
+    # The only iPhone this Mac knows, though it can't reach it: say what it needs.
+    known = [e for e in entries if e["type"] == "iPhone" and e["physical"]]
+    if len(known) == 1:
+        use(known[0])
     sys.exit("app.sh: no iPhone is connected. Connect it with a cable, unlock it and tap Trust, then try again.")
 else:
     sys.exit("app.sh: more than one iPhone is connected, so pick one with --device <id>:\n" + "\n".join(map(line, iphones)))
