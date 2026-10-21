@@ -286,7 +286,7 @@ public actor TranslationPipeline {
     }
 
     private func speak(_ item: PendingSpeech) async {
-        for (index, sentence) in SentenceSplitter.split(item.text).enumerated() {
+        for (index, sentence) in SentenceSplitter.speechPieces(item.text).enumerated() {
             guard !isStopped, !Task.isCancelled else { return }
             let start = ContinuousClock.now
             do {

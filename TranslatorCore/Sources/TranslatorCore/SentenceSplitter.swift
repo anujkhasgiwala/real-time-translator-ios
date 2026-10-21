@@ -33,4 +33,27 @@ public enum SentenceSplitter {
         pieces.append(current)
         return pieces.map(\.trimmed).filter { !$0.isEmpty }
     }
+
+    /// The pieces the voice speaks: `split(_:)`'s sentences, with a sentence shorter than
+    /// `minimumCharacters` joined to the next one, and a short last one to the one before.
+    /// Kokoro picks its voice style by input length, and a lone "¡Hola!" sounds wrong.
+    public static func speechPieces(_ text: String, minimumCharacters: Int = 30) -> [String] {
+        var pieces: [String] = []
+        var pending = ""
+        for sentence in split(text) {
+            pending = pending.isEmpty ? sentence : pending + " " + sentence
+            if pending.count >= minimumCharacters {
+                pieces.append(pending)
+                pending = ""
+            }
+        }
+        if !pending.isEmpty {
+            if let last = pieces.popLast() {
+                pieces.append(last + " " + pending)
+            } else {
+                pieces.append(pending)
+            }
+        }
+        return pieces
+    }
 }
