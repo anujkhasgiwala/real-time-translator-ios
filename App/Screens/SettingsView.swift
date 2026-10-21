@@ -17,7 +17,7 @@ struct SettingsView: View {
             Section {
                 Toggle("Use earlier phrases as context", isOn: $model.usesContext)
             } footer: {
-                Text("Gemma hears each phrase with the session's last 10, as the web app's server does. Gemma 4 E2B sometimes repeats them in its answer; if translations repeat earlier phrases, turn this off. It applies from the next Start.")
+                Text("When on, Gemma hears each phrase with the session's last 10, as the web app's server does. It's off by default because Gemma 4 E2B often repeats them in its answer. It applies from the next Start.")
             }
             Section {
                 ForEach(storage) { item in

@@ -24,7 +24,7 @@ Then, with the iPhone connected by cable and unlocked:
 
 On its first launch the app downloads about 2.9 GB of models (use Wi-Fi), then prepares Gemma for the GPU, which takes about 2 minutes the first time.
 
-If translations repeat earlier phrases, turn off Settings → "Use earlier phrases as context". On the Mac, E2B often echoed the context the svc's prompt gives it.
+Settings → "Use earlier phrases as context" is off by default. With it on, E2B on the Mac often repeated the earlier phrases the svc's prompt gives it.
 
 ### Diagnostics from the Mac
 

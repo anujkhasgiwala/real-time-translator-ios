@@ -108,8 +108,8 @@ final class AppModel {
     }
 
     /// Whether each phrase goes to Gemma with the session's last 10 phrases as context, as
-    /// the svc does. On the Mac, E2B often repeats that context in its answer, so Settings
-    /// can turn it off. Kept across launches; on by default.
+    /// the svc does. Off by default: on the Mac, E2B often repeated that context in its
+    /// answer. Kept across launches.
     var usesContext: Bool {
         get { storedUsesContext }
         set {
@@ -139,7 +139,7 @@ final class AppModel {
         storedDirection = saved.flatMap { $0.source == $0.target ? nil : $0 } ?? Direction(source: .english, target: .spanish)
         let threshold = UserDefaults.standard.object(forKey: Keys.threshold) as? Double ?? Self.defaultThreshold
         storedThreshold = min(max(threshold, Self.thresholdRange.lowerBound), Self.thresholdRange.upperBound)
-        storedUsesContext = UserDefaults.standard.object(forKey: Keys.usesContext) as? Bool ?? true
+        storedUsesContext = UserDefaults.standard.object(forKey: Keys.usesContext) as? Bool ?? false
     }
 
     // MARK: Files
