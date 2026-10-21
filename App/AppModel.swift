@@ -118,9 +118,19 @@ final class AppModel {
         }
     }
 
+    /// The Translator screen's colors, the web app's three themes. Kept across launches.
+    var theme: SoundscapeTheme {
+        get { storedTheme }
+        set {
+            storedTheme = newValue
+            UserDefaults.standard.set(newValue.rawValue, forKey: Keys.theme)
+        }
+    }
+
     private var storedDirection: Direction
     private var storedThreshold: Double
     private var storedUsesContext: Bool
+    private var storedTheme: SoundscapeTheme
     @ObservationIgnored private var didLaunch = false
     @ObservationIgnored private var didRunLaunchDiagnostics = false
     @ObservationIgnored private var downloadTask: Task<Void, Never>?
@@ -132,6 +142,7 @@ final class AppModel {
         static let direction = "direction"
         static let threshold = "micThreshold"
         static let usesContext = "usesContext"
+        static let theme = "theme"
     }
 
     init() {
@@ -140,6 +151,7 @@ final class AppModel {
         let threshold = UserDefaults.standard.object(forKey: Keys.threshold) as? Double ?? Self.defaultThreshold
         storedThreshold = min(max(threshold, Self.thresholdRange.lowerBound), Self.thresholdRange.upperBound)
         storedUsesContext = UserDefaults.standard.object(forKey: Keys.usesContext) as? Bool ?? false
+        storedTheme = UserDefaults.standard.string(forKey: Keys.theme).flatMap(SoundscapeTheme.init(rawValue:)) ?? .neon
     }
 
     // MARK: Files
