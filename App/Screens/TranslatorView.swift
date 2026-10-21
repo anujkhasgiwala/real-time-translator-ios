@@ -52,7 +52,7 @@ struct TranslatorView: View {
 
     private var header: some View {
         @Bindable var model = model
-        return HStack(spacing: 12) {
+        return VStack(alignment: .leading, spacing: 14) {
             // Back to Start, which ends the session, as Stop does.
             Button {
                 Task { await model.closeSession() }
@@ -66,18 +66,22 @@ struct TranslatorView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Back")
-            StatusDot(isLive: session.isRunning && session.pauseReason == nil)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(statusText.uppercased())
-                    .font(.system(size: 11, weight: .bold))
-                    .tracking(2.2)
-                    .foregroundStyle(Self.slate400)
-                Text("\(session.direction.source.rawValue) → \(session.direction.target.rawValue)")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.9))
+            HStack(spacing: 12) {
+                StatusDot(isLive: session.isRunning && session.pauseReason == nil)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(statusText.uppercased())
+                        .font(.system(size: 11, weight: .bold))
+                        .tracking(2.2)
+                        .foregroundStyle(Self.slate400)
+                    Text("\(session.direction.source.rawValue) → \(session.direction.target.rawValue)")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                Spacer()
+                ThemePicker(selection: $model.theme)
             }
-            Spacer()
-            ThemePicker(selection: $model.theme)
         }
     }
 

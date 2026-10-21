@@ -133,6 +133,7 @@ final class TranslatorSession {
                     let submitted = ContinuousClock.now
                     guard let id = await pipeline.submit(phrase) else { return }
                     self?.submittedAt[id] = submitted
+                    PerfLog.note("phrase \(id): \(Format.seconds(Double(phrase.count) / Double(AudioEngine.micSampleRate))) of audio")
                 }
             },
             // The mic.
