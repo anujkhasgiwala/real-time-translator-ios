@@ -17,7 +17,7 @@ struct SettingsView: View {
             Section {
                 Toggle("Use earlier phrases as context", isOn: $model.usesContext)
             } footer: {
-                Text("When on, Gemma hears each phrase with the session's last 10, as the web app's server does. It's off by default because Gemma 4 E2B often repeats them in its answer. It applies from the next Start.")
+                Text("When on, Gemma hears each phrase with the session's last 10, as the web app's server does. Gemma 4 E2B often starts its answer by repeating the last one; Translator drops what it repeats, so you see and hear only the new phrase. It applies from the next Start.")
             }
             Section {
                 Toggle("Speculative decoding", isOn: $model.usesSpeculativeDecoding)

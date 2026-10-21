@@ -202,7 +202,8 @@ public actor TranslationPipeline {
         emit(.translating(phraseID: phrase.id))
 
         let direction = configuration.direction
-        let prompts = configuration.prompts.build(context: context.phrases(for: direction), direction: direction)
+        let earlier = context.phrases(for: direction)
+        let prompts = configuration.prompts.build(context: earlier, direction: direction)
         let wav = WAVEncoder.encode(phrase.samples, sampleRate: configuration.inputSampleRate)
 
         let stream = model.translate(audioWAV: wav, systemPrompt: prompts.system, userPrompt: prompts.user)
@@ -231,20 +232,22 @@ public actor TranslationPipeline {
             return
         }
 
-        let isValid = configuration.validator.isValid(source: parsed.source, target: parsed.target)
+        // The context is for Gemma: what it repeats from it isn't shown, spoken or remembered.
+        let (source, target) = ContextEcho.strip(source: parsed.source, target: parsed.target, context: earlier)
+        let isValid = configuration.validator.isValid(source: source, target: target)
         emit(.transcript(TranscriptEntry(
             phraseID: phrase.id,
-            source: parsed.source,
-            target: parsed.target,
+            source: source,
+            target: target,
             isValid: isValid,
             firstTokenSeconds: firstTokenSeconds,
             modelSeconds: modelSeconds
         )))
         // Remember before speaking, so the next phrase already has this one as context.
         if isValid {
-            context.append(Phrase(sourceText: parsed.source, targetText: parsed.target), for: direction)
+            context.append(Phrase(sourceText: source, targetText: target), for: direction)
         }
-        speechSink?.yield(PendingSpeech(phraseID: phrase.id, text: parsed.target))
+        speechSink?.yield(PendingSpeech(phraseID: phrase.id, text: target))
     }
 
     /// Reads the model's whole answer, or throws `ModelTimeout` once `timeout` has
