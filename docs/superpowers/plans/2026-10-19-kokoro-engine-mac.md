@@ -20,12 +20,13 @@
 - `docs/superpowers/plans/2026-10-19-gemma-engine-mac.md`, which provides GemmaEngine, FixtureEval and engine-eval.
 - `docs/superpowers/plans/2026-10-19-model-downloads.md`, which provides ModelStore. Its `ModelCatalog.kokoro` gives the pinned file sizes that the voice checks.
 
-**Status:** Done. All 3 tasks have landed (4a43f80, 9604439 and eef5191, after 2db3048 corrected Task 2), and two rounds of review follow-ups changed their code afterwards:
+**Status:** Done. All 3 tasks have landed (4a43f80, 9604439 and eef5191, after 2db3048 corrected Task 2), and three rounds of review follow-ups changed their code afterwards:
 - 74f645e, bae64f3, 3535778 and b6df0dd, where `synthesize` splits long text into pieces by the phoneme tokens each character can cost, including words espeak-ng spells out, because sherpa-onnx ends the process on a chunk of 510 tokens or more;
 - 3cc55ca and 30e1e7e, where the file check follows links, names a missing voice, takes its paths from `ModelCatalog.kokoro`, and says what it doesn't catch;
-- db82c2e and 9e2c977, which tidy the tests and share one voice between the real-voice tests.
+- db82c2e and 9e2c977, which tidy the tests and share one voice between the real-voice tests;
+- 35a95c5, 4346dc9 and b5a5eba, where a one-letter Latin word weighs as spelled out (102 lone "u"s ended the process), the docs say that what has to hold is at most 509 tokens in one call, clock times are rewritten for the voice, and `KokoroError` has sentences the Setup screen can show.
 
-Task 3's FixtureEval and engine-eval code changed again in the follow-ups listed in the Gemma plan's status. The repo, not the code blocks below, is the reference for every file. Don't re-run a task: its "Create" steps would undo those follow-ups.
+The test counts under "Done when" are the plan's: the suites have grown since, so a run now shows more. Task 3's FixtureEval and engine-eval code changed again in the follow-ups listed in the Gemma plan's status. The repo, not the code blocks below, is the reference for every file. Don't re-run a task: its "Create" steps would undo those follow-ups.
 
 ---
 
