@@ -64,6 +64,13 @@ final class AppModel {
     private(set) var session: TranslatorSession?
     /// Why Start failed, for an alert.
     var startError: String?
+    let diagnostics = DiagnosticsRunner()
+    /// Diagnostics over everything, for a launch with -runDiagnostics.
+    var showsLaunchDiagnostics = false
+
+    /// `-runDiagnostics` runs Diagnostics once the engines have loaded, so it can be run
+    /// with `xcrun devicectl device process launch … -- -runDiagnostics`.
+    static let runsDiagnosticsAtLaunch = ProcessInfo.processInfo.arguments.contains("-runDiagnostics")
 
     /// The last direction, kept across launches.
     var direction: Direction {
@@ -103,6 +110,7 @@ final class AppModel {
     private var storedDirection: Direction
     private var storedThreshold: Double
     @ObservationIgnored private var didLaunch = false
+    @ObservationIgnored private var didRunLaunchDiagnostics = false
     @ObservationIgnored private var downloadTask: Task<Void, Never>?
     /// Made once, from a verified pack, and kept until the pack is deleted: each voice
     /// loads its own 330 MB, and espeak-ng starts only once per process.
@@ -244,6 +252,12 @@ final class AppModel {
             loading = .loaded
         } catch {
             loading = .failed(describe(error))
+            return
+        }
+        if Self.runsDiagnosticsAtLaunch, !didRunLaunchDiagnostics {
+            didRunLaunchDiagnostics = true
+            showsLaunchDiagnostics = true
+            runDiagnostics()
         }
     }
 
@@ -269,7 +283,7 @@ final class AppModel {
     /// Starts a session in the current direction, with a new pipeline around the loaded
     /// engines. The caller has the mic permission.
     func startSession() {
-        guard let engines, session == nil else { return }
+        guard let engines, session == nil, !diagnostics.isRunning else { return }
         let session = TranslatorSession(direction: direction, engines: engines, silenceThreshold: micThreshold)
         do {
             try session.start()
@@ -286,20 +300,27 @@ final class AppModel {
         self.session = nil
     }
 
-    /// iOS allows no GPU work in the background, so a session ends when the scene
-    /// stops being active.
+    /// iOS allows no GPU work in the background, so a session, or a Diagnostics run, ends
+    /// when the scene stops being active.
     func sceneChanged(isActive: Bool) {
         guard !isActive else { return }
         if let session, session.isRunning {
             Task { await session.stop(endMessage: "The session ended when Translator left the screen.") }
         }
+        diagnostics.stop()
+    }
+
+    /// Runs Diagnostics with the loaded engines. Never during a session.
+    func runDiagnostics() {
+        guard let engines, session == nil else { return }
+        diagnostics.run(engines: engines, fixtures: Bundle.main.url(forResource: "Fixtures", withExtension: nil))
     }
 
     // MARK: Settings
 
     /// Deletes every pack and goes back to Setup. Only from Start, so no session runs.
     func deleteModels() async {
-        guard session == nil else { return }
+        guard session == nil, !diagnostics.isRunning else { return }
         downloadTask?.cancel()
         engines = nil
         voice = nil

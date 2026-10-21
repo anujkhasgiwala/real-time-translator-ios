@@ -68,16 +68,24 @@ struct StartView: View {
     }
 
     private var startButton: some View {
-        Button {
-            Task { await start() }
-        } label: {
-            Text("Start")
-                .font(.headline)
-                .frame(maxWidth: .infinity)
+        VStack(spacing: 8) {
+            if model.diagnostics.isRunning {
+                // A session and Diagnostics would share the engines.
+                Text("Diagnostics is running.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Button {
+                Task { await start() }
+            } label: {
+                Text("Start")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(isStarting || permission == .denied || model.diagnostics.isRunning)
         }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.large)
-        .disabled(isStarting || permission == .denied)
         .padding()
     }
 

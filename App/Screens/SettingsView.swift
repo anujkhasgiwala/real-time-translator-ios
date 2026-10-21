@@ -21,6 +21,7 @@ struct SettingsView: View {
                 Button("Delete Models", role: .destructive) {
                     confirmsDelete = true
                 }
+                .disabled(model.diagnostics.isRunning)
             } header: {
                 Text("Storage")
             } footer: {
@@ -39,6 +40,11 @@ struct SettingsView: View {
                 Text("Phrase detection")
             } footer: {
                 Text("Sound at or above this level counts as speech. Lower it if quiet speech is missed, raise it if background noise starts phrases. It applies from the next Start.")
+            }
+            Section {
+                NavigationLink("Diagnostics") {
+                    DiagnosticsView()
+                }
             }
         }
         .navigationTitle("Settings")

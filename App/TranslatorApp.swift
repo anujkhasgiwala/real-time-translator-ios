@@ -14,12 +14,14 @@ struct TranslatorApp: App {
 
 /// Setup while files are missing or downloading, "Preparing model…" while the engines
 /// load, then Start, or Translator while a session is on screen. Settings is a sheet
-/// over Start.
+/// over Start, and Diagnostics is reached from Settings, or comes up by itself with
+/// -runDiagnostics.
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
+        @Bindable var model = model
         Group {
             if model.setup != .ready {
                 SetupView()
@@ -34,6 +36,16 @@ struct RootView: View {
         .task { await model.launch() }
         .onChange(of: scenePhase) { _, phase in
             model.sceneChanged(isActive: phase == .active)
+        }
+        .sheet(isPresented: $model.showsLaunchDiagnostics) {
+            NavigationStack {
+                DiagnosticsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { model.showsLaunchDiagnostics = false }
+                        }
+                    }
+            }
         }
     }
 }
