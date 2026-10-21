@@ -1,0 +1,278 @@
+import Foundation
+import Observation
+import TranslatorCore
+
+/// One session, from Start to Stop: the glue between the audio engine, the pipeline and
+/// the Translator screen.
+///
+/// - **New each Start:** a session makes its own `TranslationPipeline` around the shared
+///   engines, its own `PhraseCapture` and its own `TranscriptBoard`. A stopped pipeline
+///   stays stopped, and phrase ids restart at 1.
+/// - **One consumer** reads the pipeline's events for the whole session. It captures the
+///   events, not the pipeline, so it doesn't keep the pipeline alive.
+/// - **One submitter** forwards phrases from a stream, in order, and records when each was
+///   submitted, by the id `submit` returns.
+/// - **Half-duplex:** each speech buffer the player schedules can end the phrase being
+///   captured, which is then submitted; each completion lets the mic open again 250 ms
+///   after the last one.
+/// - **One actor:** `PhraseCapture` has no locking, so the mic's blocks and the player's
+///   completions both come to the main actor.
+@MainActor @Observable
+final class TranslatorSession {
+    enum PauseReason: Equatable {
+        /// The Pause button, or a tap on the visualizer.
+        case user
+        /// A call, Siri or an alarm took the audio.
+        case interruption
+        /// Headphones or another device came or went.
+        case routeChange
+    }
+
+    enum Status: Equatable {
+        case listening, translating, speaking, paused, micOff, stopped
+    }
+
+    let direction: Direction
+    private(set) var board = TranscriptBoard()
+    private(set) var isRunning = false
+    private(set) var pauseReason: PauseReason?
+    private(set) var isMicOn = true
+    /// True from the first scheduled speech buffer until the last one has been heard.
+    private(set) var isSpeaking = false
+    /// The thermal state is serious or critical.
+    private(set) var isHot = false
+    /// Why the session ended, when it didn't end with the Stop button.
+    private(set) var endMessage: String?
+    /// Why the last resume failed.
+    private(set) var resumeError: String?
+    /// From each phrase's submit to its first `.speech` event, by phrase id. FixtureEval
+    /// measures first audio the same way.
+    private(set) var firstAudioSeconds: [Int: Double] = [:]
+
+    private let engines: Engines
+    private let audio = AudioEngine()
+    private let audioSession = AudioSessionController()
+    @ObservationIgnored private var capture: PhraseCapture
+    @ObservationIgnored private var pipeline: TranslationPipeline?
+    @ObservationIgnored private var phrases: AsyncStream<[Int16]>.Continuation?
+    @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var submittedAt: [Int: ContinuousClock.Instant] = [:]
+    @ObservationIgnored private var thermalObserver: (any NSObjectProtocol)?
+
+    init(direction: Direction, engines: Engines, silenceThreshold: Double) {
+        self.direction = direction
+        self.engines = engines
+        // One sample rate for the segmenter and the pipeline: both describe the mic's audio.
+        capture = PhraseCapture(segmenter: PhraseSegmenter.Configuration(
+            sampleRate: AudioEngine.micSampleRate,
+            silenceThreshold: silenceThreshold
+        ))
+    }
+
+    /// The status line.
+    var status: Status {
+        guard isRunning else { return .stopped }
+        if pauseReason != nil { return .paused }
+        if isSpeaking { return .speaking }
+        if !board.translating.isEmpty { return .translating }
+        return isMicOn ? .listening : .micOff
+    }
+
+    /// What the visualizer follows: the phone's voice while it speaks, else the mic. It's
+    /// read on every frame and isn't observed.
+    var level: Double {
+        guard isRunning, pauseReason == nil else { return 0 }
+        if isSpeaking { return audio.playbackLevel }
+        return isMicOn ? audio.micLevel : 0
+    }
+
+    /// Starts listening. When the audio can't start, it throws and leaves nothing running.
+    func start() throws {
+        guard !isRunning, pipeline == nil else { return }
+        try audioSession.activate()
+        let blocks: AsyncStream<MicBlock>
+        do {
+            blocks = try audio.start()
+        } catch {
+            audioSession.deactivate()
+            throw error
+        }
+        var configuration = TranslationPipeline.Configuration(direction: direction)
+        configuration.inputSampleRate = AudioEngine.micSampleRate
+        let pipeline = TranslationPipeline(model: engines.model, voice: engines.voice, configuration: configuration)
+        self.pipeline = pipeline
+        let (phraseStream, phraseSink) = AsyncStream.makeStream(of: [Int16].self)
+        phrases = phraseSink
+        isRunning = true
+        audioSession.onEvent = { [weak self] event in self?.audioSessionEvent(event) }
+        audio.onStopped = { [weak self] in self?.engineStopped() }
+
+        let events = pipeline.events
+        tasks = [
+            // The one consumer of the pipeline's events.
+            Task { [weak self] in
+                for await event in events {
+                    self?.handle(event)
+                }
+                self?.board.end()
+            },
+            // The one submitter.
+            Task { [weak self] in
+                for await phrase in phraseStream {
+                    let submitted = ContinuousClock.now
+                    guard let id = await pipeline.submit(phrase) else { return }
+                    self?.submittedAt[id] = submitted
+                }
+            },
+            // The mic.
+            Task { [weak self] in
+                for await block in blocks {
+                    self?.heard(block.samples, at: block.time)
+                }
+            },
+        ]
+        observeThermalState()
+        ScreenAwake.hold(.session)
+    }
+
+    /// Ends the session: the pipeline, the audio and the tasks. Safe to call more than once.
+    func stop(endMessage: String? = nil) async {
+        guard isRunning else { return }
+        isRunning = false
+        self.endMessage = endMessage
+        pauseReason = nil
+        isSpeaking = false
+        phrases?.finish()
+        phrases = nil
+        // Dropping a Task doesn't cancel it.
+        for task in tasks {
+            task.cancel()
+        }
+        tasks = []
+        board.end()
+        audio.stop()
+        audioSession.deactivate()
+        if let thermalObserver {
+            NotificationCenter.default.removeObserver(thermalObserver)
+        }
+        thermalObserver = nil
+        ScreenAwake.release(.session)
+        await pipeline?.stop()
+    }
+
+    /// Pauses listening and speaking. Events keep coming, and their speech queues up and
+    /// plays on resume; the pipeline has no pause of its own.
+    func pause(_ reason: PauseReason = .user) {
+        guard isRunning, pauseReason == nil else { return }
+        pauseReason = reason
+        resumeError = nil
+        audio.pause()
+        // Audio from before the pause never joins audio from after it.
+        capture.discardPhrase()
+    }
+
+    func resume() {
+        guard isRunning, pauseReason != nil else { return }
+        do {
+            try audioSession.activate()
+            try audio.resume()
+            pauseReason = nil
+            resumeError = nil
+        } catch {
+            resumeError = describe(error)
+        }
+    }
+
+    func togglePause() {
+        if pauseReason == nil {
+            pause()
+        } else {
+            resume()
+        }
+    }
+
+    /// Mic off stops feeding the capture and drops the phrase half captured.
+    func toggleMic() {
+        guard isRunning else { return }
+        isMicOn.toggle()
+        if !isMicOn {
+            capture.discardPhrase()
+        }
+    }
+
+    private func heard(_ samples: [Int16], at time: ContinuousClock.Instant) {
+        guard isRunning, pauseReason == nil, isMicOn else { return }
+        for phrase in capture.process(samples, at: time) {
+            phrases?.yield(phrase)
+        }
+    }
+
+    private func handle(_ event: PipelineEvent) {
+        // Events produced before stop() can arrive after it.
+        guard isRunning else { return }
+        if case .speech(let chunk) = event {
+            speak(chunk)
+        }
+        board.apply(event)
+        if case .fatal(let message) = event {
+            Task { await stop(endMessage: message) }
+        }
+    }
+
+    private func speak(_ chunk: SpeechChunk) {
+        if firstAudioSeconds[chunk.phraseID] == nil, let submitted = submittedAt[chunk.phraseID] {
+            firstAudioSeconds[chunk.phraseID] = submitted.duration(to: .now).asSeconds
+        }
+        // When this buffer starts the phone speaking, the phrase being captured ends here.
+        if let phrase = capture.speechBufferScheduled() {
+            phrases?.yield(phrase)
+        }
+        isSpeaking = capture.isSpeaking
+        audio.play(chunk.audio) { [weak self] in
+            let session = self
+            Task { @MainActor in session?.speechBufferFinished() }
+        }
+    }
+
+    private func speechBufferFinished() {
+        guard isRunning else { return }
+        capture.speechBufferFinished(at: .now)
+        isSpeaking = capture.isSpeaking
+    }
+
+    private func audioSessionEvent(_ event: AudioSessionController.Event) {
+        switch event {
+        case .interrupted:
+            pause(.interruption)
+        case .routeChanged:
+            pause(.routeChange)
+        case .mediaServicesReset:
+            Task { await stop(endMessage: "The iPhone's audio restarted, so the session ended.") }
+        }
+    }
+
+    /// The system stopped the engine, as a format change can. Unless the session is
+    /// paused, start it again, and pause if that fails.
+    private func engineStopped() {
+        guard isRunning, pauseReason == nil else { return }
+        do {
+            try audio.resume()
+        } catch {
+            pause(.routeChange)
+        }
+    }
+
+    private func observeThermalState() {
+        updateThermalState()
+        thermalObserver = NotificationCenter.default.addObserver(
+            forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateThermalState() }
+        }
+    }
+
+    private func updateThermalState() {
+        let state = ProcessInfo.processInfo.thermalState
+        isHot = state == .serious || state == .critical
+    }
+}
