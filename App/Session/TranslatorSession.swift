@@ -19,6 +19,10 @@ import TranslatorCore
 ///   completions both come to the main actor.
 @MainActor @Observable
 final class TranslatorSession {
+    /// The pause after which a phrase goes to Gemma early, while the 400 ms that end it run
+    /// out: Gemma gets a 200 ms head start, and the phrase is withdrawn if the speaker goes on.
+    static let provisionalHangMs = 200
+
     enum PauseReason: Equatable {
         /// The Pause button, or a tap on the visualizer.
         case user
@@ -54,25 +58,31 @@ final class TranslatorSession {
     private var engines: Engines?
     /// How many earlier phrases go with each one as context; 0 for none.
     private let contextSize: Int
+    /// Gemma writes the translation before the transcript.
+    private let translatesFirst: Bool
     private let audio = AudioEngine()
     private let audioSession = AudioSessionController()
     @ObservationIgnored private var capture: PhraseCapture
     @ObservationIgnored private var pipeline: TranslationPipeline?
-    @ObservationIgnored private var phrases: AsyncStream<[Int16]>.Continuation?
+    @ObservationIgnored private var phrases: AsyncStream<PhraseSegmenter.Event>.Continuation?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var submittedAt: [Int: ContinuousClock.Instant] = [:]
+    /// When each phrase's speaker went quiet, for the perf log's first audio.
+    @ObservationIgnored private var speakerStoppedAt: [Int: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var thermalObserver: (any NSObjectProtocol)?
     @ObservationIgnored private var isStarting = false
     @ObservationIgnored private var isResuming = false
 
-    init(direction: Direction, engines: Engines, silenceThreshold: Double, contextSize: Int) {
+    init(direction: Direction, engines: Engines, silenceThreshold: Double, contextSize: Int, translatesFirst: Bool) {
         self.direction = direction
         self.engines = engines
         self.contextSize = contextSize
+        self.translatesFirst = translatesFirst
         // One sample rate for the segmenter and the pipeline: both describe the mic's audio.
         capture = PhraseCapture(segmenter: PhraseSegmenter.Configuration(
             sampleRate: AudioEngine.micSampleRate,
-            silenceThreshold: silenceThreshold
+            silenceThreshold: silenceThreshold,
+            provisionalHangMs: Self.provisionalHangMs
         ))
     }
 
@@ -110,11 +120,12 @@ final class TranslatorSession {
         var configuration = TranslationPipeline.Configuration(direction: direction)
         configuration.inputSampleRate = AudioEngine.micSampleRate
         configuration.contextSize = contextSize
-        let speech = engines.speech
-        speech.prepare(direction.target)
-        let pipeline = TranslationPipeline(model: engines.model, voice: speech, configuration: configuration)
+        if !translatesFirst {
+            configuration.prompts = PromptBuilder(preserveNumbers: true, avoidsSlang: true, contextStyle: .separated)
+        }
+        let pipeline = TranslationPipeline(model: engines.model, voice: engines.voice, configuration: configuration)
         self.pipeline = pipeline
-        let (phraseStream, phraseSink) = AsyncStream.makeStream(of: [Int16].self)
+        let (phraseStream, phraseSink) = AsyncStream.makeStream(of: PhraseSegmenter.Event.self)
         phrases = phraseSink
         isRunning = true
         audioSession.onEvent = { [weak self] event in self?.audioSessionEvent(event) }
@@ -129,13 +140,30 @@ final class TranslatorSession {
                 }
                 self?.board.end()
             },
-            // The one submitter.
+            // The one submitter. The commit or withdrawal of a phrase sent early follows it in
+            // the stream, so this keeps them in order.
             Task { [weak self] in
-                for await phrase in phraseStream {
-                    let submitted = ContinuousClock.now
-                    guard let id = await pipeline.submit(phrase) else { return }
-                    self?.submittedAt[id] = submitted
-                    PerfLog.note("phrase \(id): \(Format.seconds(Double(phrase.count) / Double(AudioEngine.micSampleRate))) of audio")
+                var offered: Int?
+                for await event in phraseStream {
+                    let now = ContinuousClock.now
+                    switch event {
+                    case .phrase(let samples):
+                        guard let id = await pipeline.submit(samples) else { return }
+                        self?.submitted(id, samples: samples.count, at: now, early: false)
+                    case .provisional(let samples):
+                        guard let id = await pipeline.submitProvisional(samples) else { return }
+                        offered = id
+                        self?.submitted(id, samples: samples.count, at: now, early: true)
+                    case .commit:
+                        guard let id = offered else { continue }
+                        offered = nil
+                        await pipeline.commit(id)
+                    case .withdraw:
+                        guard let id = offered else { continue }
+                        offered = nil
+                        await pipeline.withdraw(id)
+                        PerfLog.note("phrase \(id): withdrawn, the speaker went on")
+                    }
                 }
             },
             // The mic.
@@ -183,7 +211,9 @@ final class TranslatorSession {
         if pauseReason == nil {
             audio.pause()
             // Audio from before the pause never joins audio from after it.
-            capture.discardPhrase()
+            if let event = capture.discardPhrase() {
+                phrases?.yield(event)
+            }
             pauseReason = reason
         } else if reason != .user {
             // Paused already, and now the system has the audio too: "tap to resume".
@@ -226,15 +256,25 @@ final class TranslatorSession {
     func toggleMic() {
         guard isRunning else { return }
         isMicOn.toggle()
-        if !isMicOn {
-            capture.discardPhrase()
+        if !isMicOn, let event = capture.discardPhrase() {
+            phrases?.yield(event)
         }
+    }
+
+    /// Notes a phrase handed to the pipeline. One sent early went `provisionalHangMs` after its
+    /// speaker stopped; any other was cut by the phone speaking or by the length cap, about when
+    /// the speaker stopped.
+    private func submitted(_ id: Int, samples: Int, at time: ContinuousClock.Instant, early: Bool) {
+        submittedAt[id] = time
+        speakerStoppedAt[id] = early ? time - .milliseconds(Self.provisionalHangMs) : time
+        PerfLog.note("phrase \(id): \(Format.seconds(Double(samples) / Double(AudioEngine.micSampleRate))) of audio"
+            + (early ? ", sent early" : ""))
     }
 
     private func heard(_ samples: [Int16], at time: ContinuousClock.Instant) {
         guard isRunning, pauseReason == nil, isMicOn else { return }
-        for phrase in capture.process(samples, at: time) {
-            phrases?.yield(phrase)
+        for event in capture.process(samples, at: time) {
+            phrases?.yield(event)
         }
     }
 
@@ -258,11 +298,13 @@ final class TranslatorSession {
         if firstAudioSeconds[chunk.phraseID] == nil, let submitted = submittedAt[chunk.phraseID] {
             let seconds = submitted.duration(to: .now).asSeconds
             firstAudioSeconds[chunk.phraseID] = seconds
-            PerfLog.note("phrase \(chunk.phraseID): first audio \(Format.seconds(seconds)), voice \(Format.seconds(chunk.synthesisSeconds))")
+            let afterStop = speakerStoppedAt[chunk.phraseID].map { Format.seconds($0.duration(to: .now).asSeconds) } ?? "-"
+            PerfLog.note("phrase \(chunk.phraseID): first audio \(Format.seconds(seconds)), \(afterStop) after the speaker stopped, "
+                + "voice \(Format.seconds(chunk.synthesisSeconds))")
         }
         // When this buffer starts the phone speaking, the phrase being captured ends here.
-        if let phrase = capture.speechBufferScheduled() {
-            phrases?.yield(phrase)
+        if let event = capture.speechBufferScheduled() {
+            phrases?.yield(event)
         }
         isSpeaking = capture.isSpeaking
         audio.play(chunk.audio) { [weak self] in

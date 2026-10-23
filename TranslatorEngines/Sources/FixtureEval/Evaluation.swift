@@ -52,13 +52,16 @@ public func evaluate(
     voice: any SpeechSynthesizer,
     preserveNumbers: Bool,
     avoidsSlang: Bool = false,
+    translationFirst: Bool = false,
     waitForSpeech: Bool = false,
     timeout: Duration = .seconds(60)
 ) async throws -> FixtureResult {
     var configuration = TranslationPipeline.Configuration(direction: try fixture.direction())
     let audio = try fixture.audio(in: fixturesDirectory)
     configuration.inputSampleRate = audio.sampleRate
-    configuration.prompts = PromptBuilder(preserveNumbers: preserveNumbers, avoidsSlang: avoidsSlang)
+    configuration.prompts = PromptBuilder(
+        preserveNumbers: preserveNumbers, avoidsSlang: avoidsSlang, translationFirst: translationFirst
+    )
     let pipeline = TranslationPipeline(model: model, voice: voice, configuration: configuration)
 
     let submitted = ContinuousClock.now
@@ -161,6 +164,9 @@ private func read(
 /// `waitForSpeech` is set. Every outcome is timed from `submitted`. The events can end
 /// first, as they do when the task is cancelled; a transcript whose speech was going on
 /// then comes back as `.unspoken`.
+///
+/// With the translation first, speech can start, and even finish, before the transcript
+/// arrives: it's counted once the transcript is in.
 func collectOutcome(
     of fixture: Fixture,
     in events: AsyncStream<PipelineEvent>,
@@ -175,6 +181,10 @@ func collectOutcome(
     }
 
     var transcribed: FixtureResult?
+    // Speech from before the transcript: sentences with their time since submit, and skips.
+    var earlySpeech: [(chunk: SpeechChunk, elapsed: Double)] = []
+    var earlySkips = 0
+    var speechDone = false
     for await event in events {
         switch event {
         case .transcript(let entry):
@@ -184,13 +194,26 @@ func collectOutcome(
             result.similarity = similarity(entry.source, fixture.text)
             result.firstTokenSeconds = entry.firstTokenSeconds
             guard waitForSpeech else { return .outcome(result) }
+            for early in earlySpeech { result.addSpeech(early.chunk, at: early.elapsed) }
+            for _ in 0..<earlySkips { result.addSkippedSentence() }
+            if speechDone { return .outcome(result) }
             transcribed = result
         case .speech(let chunk):
-            transcribed?.addSpeech(chunk, at: elapsedSeconds(since: submitted))
+            let elapsed = elapsedSeconds(since: submitted)
+            if transcribed != nil {
+                transcribed?.addSpeech(chunk, at: elapsed)
+            } else {
+                earlySpeech.append((chunk, elapsed))
+            }
         case .speechSkipped:
-            transcribed?.addSkippedSentence()
+            if transcribed != nil {
+                transcribed?.addSkippedSentence()
+            } else {
+                earlySkips += 1
+            }
         case .speechDone:
-            return transcribed.map(Reading.outcome) ?? .nothing
+            if let transcribed { return .outcome(transcribed) }
+            speechDone = true
         case .noSpeech:
             return .outcome(outcome(.noSpeech))
         case .unintelligible(_, let raw):

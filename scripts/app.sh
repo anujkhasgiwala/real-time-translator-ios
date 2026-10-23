@@ -7,8 +7,7 @@ usage() {
   cat >&2 <<'EOF'
 usage: scripts/app.sh <command> [options]
 
-  generate    fetch Kokoro's espeak-ng-data into Vendor/ if it's missing, then
-              generate Translator.xcodeproj with XcodeGen
+  generate    generate Translator.xcodeproj with XcodeGen
   build       build the app for the iPhone          [--device <id>] [--release]
   install     install the built app and launch it   [--device <id>] [--release]
               [-- <app arguments>], e.g. -- -runDiagnostics
@@ -203,11 +202,10 @@ check_bundle() {
   local app framework
   app="$(app_path)"
   [[ -d "$app" ]] || die "the build finished, but there's no $app"
-  [[ -f "$app/espeak-ng-data/phontab" ]] || die "$app has no espeak-ng-data/; run scripts/app.sh generate again"
   [[ -f "$app/Fixtures/fixtures.json" && -d "$app/Fixtures/wav" ]] || die "$app has no Fixtures/ with its wav/ folder"
   # Xcode embeds a stub of about 33 KB for each and links the static library into the app.
   # A full copy would be the static library itself, embedded by mistake.
-  for framework in SherpaOnnxC onnxruntime; do
+  for framework in onnxruntime; do
     local binary="$app/Frameworks/$framework.framework/$framework"
     if [[ -f "$binary" && $(stat -f %z "$binary") -gt 1000000 ]]; then
       echo "app.sh: warning: the app embeds all of $framework.framework, which is static: it's dead weight there. It installs and runs anyway." >&2
@@ -222,10 +220,6 @@ generate() {
     xcodegen=/opt/homebrew/bin/xcodegen
   fi
   [[ -n "$xcodegen" ]] || die "XcodeGen isn't installed: brew install xcodegen"
-  if [[ ! -f "$root/Vendor/espeak-ng-data/phontab" ]]; then
-    echo "Fetching Kokoro's espeak-ng-data into Vendor/" >&2
-    "$root/scripts/fetch-kokoro.sh" "$root/Vendor" --espeak-only
-  fi
   "$xcodegen" generate --spec "$root/project.yml"
   if [[ ! -f "$root/Config/Local.xcconfig" ]]; then
     echo "Next: copy Config/Local.xcconfig.example to Config/Local.xcconfig and fill it in." >&2

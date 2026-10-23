@@ -159,6 +159,7 @@ struct EngineEval {
                 voice: voice,
                 preserveNumbers: options.preserveNumbers,
                 avoidsSlang: options.avoidsSlang,
+                translationFirst: options.translationFirst,
                 waitForSpeech: options.kokoro != nil
             )
         } catch let error as FixtureEvalError {

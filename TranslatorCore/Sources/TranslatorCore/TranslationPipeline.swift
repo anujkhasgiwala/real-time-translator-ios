@@ -69,6 +69,9 @@ public struct SpeechChunk: Equatable, Sendable {
 /// sentence by sentence, in order. Stage 1 can start the next phrase while
 /// stage 2 is still working on the previous one.
 ///
+/// Speech starts as soon as the translation's line is complete. The prompt puts that line
+/// first, so the voice works on it while the model is still writing the transcript.
+///
 /// How the app uses it:
 /// - **One pipeline per session.** A stopped pipeline stays stopped, so create a new one
 ///   on each Start, sharing the loaded engines. That also starts the context afresh.
@@ -77,6 +80,10 @@ public struct SpeechChunk: Equatable, Sendable {
 /// - **One submitter.** Submit phrases from one sequential task. Separate
 ///   `Task { await submit(...) }` calls don't keep their order. Phrase ids restart at 1
 ///   for each pipeline.
+/// - **Phrases offered early.** `submitProvisional(_:)` starts the model on a phrase the
+///   speaker may not have finished, and `commit(_:)` or `withdraw(_:)` settles it. Nothing
+///   of it is shown, spoken or remembered before `commit(_:)`. `withdraw(_:)` stops its
+///   model run and drops it, with no event.
 /// - **Always stop.** Call `stop()` on every way out of a session. As safety nets:
 ///   - cancelling the consumer of `events` stops the work promptly, as `stop()` would;
 ///   - releasing the pipeline ends `events` once the phrase in flight finishes. That
@@ -94,11 +101,13 @@ public actor TranslationPipeline {
         /// for good. On the Mac, Gemma takes 1–3 s a phrase.
         public var modelTimeout = Duration.seconds(30)
         public var contextSize = ConversationContext.defaultMaxPhrases
-        /// The svc's prompt with the app's three options, each for something Gemma 4 E2B
-        /// gets wrong otherwise: the NUMBERS directive keeps times right
-        /// (docs/phase0-mac-results.md), everyday words keep out slang like "¿Qué onda?",
-        /// and the earlier phrases, kept apart as reference, stay out of the answer.
-        public var prompts = PromptBuilder(preserveNumbers: true, avoidsSlang: true, contextStyle: .separated)
+        /// The svc's prompt with the app's four options: the NUMBERS directive keeps times
+        /// right (docs/phase0-mac-results.md), everyday words keep out slang like "¿Qué
+        /// onda?", the earlier phrases, kept apart as reference, stay out of the answer, and
+        /// the translation's line comes first, so the voice can start on it sooner.
+        public var prompts = PromptBuilder(
+            preserveNumbers: true, avoidsSlang: true, contextStyle: .separated, translationFirst: true
+        )
         public var validator = TranslationValidator()
 
         public init(direction: Direction) {
@@ -124,6 +133,12 @@ public actor TranslationPipeline {
     private var nextPhraseID = 1
     private var consecutiveModelErrors = 0
     private var isStopped = false
+    /// The phrases not yet done with, by id: for `commit(_:)` and `withdraw(_:)`.
+    private var gates: [Int: PhraseGate] = [:]
+    /// The model run stage 1 is reading, which `withdraw(_:)` and `stop()` cancel.
+    private var reading: (id: Int, task: Task<ModelAnswer, any Error>)?
+    /// The last phrase `.translating` was emitted for.
+    private var announced: Int?
 
     public init(model: any TranslationModel, voice: any SpeechSynthesizer, configuration: Configuration) {
         precondition(
@@ -149,17 +164,45 @@ public actor TranslationPipeline {
         phraseSink?.finish()
         speechSink?.finish()
         stageTasks.forEach { $0.cancel() }
+        reading?.task.cancel()
+        gates.values.forEach { $0.withdraw() }
         eventSink.finish()
     }
 
     /// Queues a finished phrase (mono PCM at `inputSampleRate`). Returns its id, or nil once stopped.
     @discardableResult
     public func submit(_ samples: [Int16]) -> Int? {
+        enqueue(samples, gate: PhraseGate(committed: true))
+    }
+
+    /// Queues a phrase the speaker may not have finished: they've paused, but not long enough
+    /// to end it. The model starts on it as on any phrase, but nothing of it is shown, spoken
+    /// or remembered until `commit(_:)`. Returns its id, or nil once stopped.
+    @discardableResult
+    public func submitProvisional(_ samples: [Int16]) -> Int? {
+        enqueue(samples, gate: PhraseGate(committed: false))
+    }
+
+    /// The phrase submitted early stands as it was.
+    public func commit(_ id: Int) {
+        gates[id]?.commit()
+        if reading?.id == id { announce(id) }
+    }
+
+    /// The phrase submitted early wasn't over: its model run stops, and it's dropped.
+    public func withdraw(_ id: Int) {
+        guard let gate = gates.removeValue(forKey: id) else { return }
+        gate.withdraw()
+        if reading?.id == id { reading?.task.cancel() }
+    }
+
+    private func enqueue(_ samples: [Int16], gate: PhraseGate) -> Int? {
         guard !isStopped else { return nil }
         startStagesIfNeeded()
         let id = nextPhraseID
         nextPhraseID += 1
-        phraseSink?.yield(PendingPhrase(id: id, samples: samples, submittedAt: .now))
+        gates[id] = gate
+        phraseSink?.yield(PendingPhrase(id: id, samples: samples, submittedAt: .now, gate: gate))
         return id
     }
 
@@ -175,6 +218,10 @@ public actor TranslationPipeline {
         phraseSink?.finish()
         speechSink?.finish()
         stageTasks.forEach { $0.cancel() }
+        reading?.task.cancel()
+        // Stage 1 may be waiting for a phrase submitted early to be settled.
+        gates.values.forEach { $0.withdraw() }
+        gates = [:]
         eventSink.finish()
     }
 
@@ -200,24 +247,42 @@ public actor TranslationPipeline {
     }
 
     private func translate(_ phrase: PendingPhrase) async {
-        guard !isStopped else { return }
-        emit(.translating(phraseID: phrase.id))
+        defer { gates[phrase.id] = nil }
+        guard !isStopped, phrase.gate.decision != .withdrawn else { return }
+        if phrase.gate.decision == .committed { announce(phrase.id) }
 
+        let id = phrase.id
+        let gate = phrase.gate
         let direction = configuration.direction
         let prompts = configuration.prompts.build(context: context.phrases(for: direction), direction: direction)
         let wav = WAVEncoder.encode(phrase.samples, sampleRate: configuration.inputSampleRate)
 
         let stream = model.translate(audioWAV: wav, systemPrompt: prompts.system, userPrompt: prompts.user)
+        let speechSink = speechSink
+        let (submittedAt, timeout) = (phrase.submittedAt, configuration.modelTimeout)
+        let task = Task {
+            try await Self.read(stream, submittedAt: submittedAt, timeout: timeout, direction: direction) { translation in
+                // Its line is complete: the voice starts on it while the model writes the
+                // transcript, once the phrase stands.
+                gate.whenCommitted { speechSink?.yield(PendingSpeech(phraseID: id, text: translation)) }
+            }
+        }
+        reading = (id, task)
+        let result = await task.result
+        reading = nil
+        // A phrase submitted early shows nothing until it stands. A withdrawn one, and its
+        // cancelled model run, end here without an event.
+        guard !isStopped, !Task.isCancelled, await gate.decided() else { return }
+        announce(id)
+
         let answer: ModelAnswer
-        do {
-            answer = try await Self.read(stream, submittedAt: phrase.submittedAt, timeout: configuration.modelTimeout)
-        } catch {
-            // A cancellation the pipeline didn't cause is a model error like any other.
-            guard !isStopped, !Task.isCancelled else { return }
-            recordModelError(error, phraseID: phrase.id)
+        switch result {
+        case .success(let value):
+            answer = value
+        case .failure(let error):
+            recordModelError(error, phraseID: id)
             return
         }
-        guard !isStopped, !Task.isCancelled else { return }
         let raw = answer.text
         let firstTokenSeconds = answer.firstTokenSeconds
         consecutiveModelErrors = 0
@@ -225,17 +290,17 @@ public actor TranslationPipeline {
 
         // No content (noise, silence) is a valid no-speech outcome, not an error.
         guard !raw.trimmed.isEmpty else {
-            emit(.noSpeech(phraseID: phrase.id))
+            emit(.noSpeech(phraseID: id))
             return
         }
-        guard let parsed = try? TranslationParser.parse(raw) else {
-            emit(.unintelligible(phraseID: phrase.id, rawOutput: raw))
+        guard let parsed = try? TranslationParser.parse(raw, direction: direction) else {
+            emit(.unintelligible(phraseID: id, rawOutput: raw))
             return
         }
 
         let isValid = configuration.validator.isValid(source: parsed.source, target: parsed.target)
         emit(.transcript(TranscriptEntry(
-            phraseID: phrase.id,
+            phraseID: id,
             source: parsed.source,
             target: parsed.target,
             isValid: isValid,
@@ -246,14 +311,31 @@ public actor TranslationPipeline {
         if isValid {
             context.append(Phrase(sourceText: parsed.source, targetText: parsed.target), for: direction)
         }
-        speechSink?.yield(PendingSpeech(phraseID: phrase.id, text: parsed.target))
+        // Unless it was spoken as soon as its line was complete: the model wrote the
+        // transcript first, or the translation is the last line.
+        if !answer.spokeEarly {
+            speechSink?.yield(PendingSpeech(phraseID: id, text: parsed.target))
+        }
+    }
+
+    /// Emits `.translating` for a phrase, once: when stage 1 starts it if it stands, or when it
+    /// comes to stand.
+    private func announce(_ id: Int) {
+        guard announced != id else { return }
+        announced = id
+        emit(.translating(phraseID: id))
     }
 
     /// Reads the model's whole answer, or throws `ModelTimeout` once `timeout` has
     /// passed. Either way the stream is done with when this returns, and a stream
-    /// that's ended early stops the model.
+    /// that's ended early stops the model. `onTranslation` gets the translation as soon as
+    /// its line is complete, once.
     private static func read(
-        _ stream: AsyncThrowingStream<String, Error>, submittedAt: ContinuousClock.Instant, timeout: Duration
+        _ stream: AsyncThrowingStream<String, Error>,
+        submittedAt: ContinuousClock.Instant,
+        timeout: Duration,
+        direction: Direction,
+        onTranslation: @escaping @Sendable (String) -> Void
     ) async throws -> ModelAnswer {
         try await withThrowingTaskGroup(of: ModelAnswer?.self) { group in
             group.addTask {
@@ -263,6 +345,11 @@ public actor TranslationPipeline {
                         answer.firstTokenSeconds = submittedAt.duration(to: .now).seconds
                     }
                     answer.text += delta
+                    if !answer.spokeEarly,
+                       let translation = TranslationParser.completedTranslation(in: answer.text, direction: direction) {
+                        answer.spokeEarly = true
+                        onTranslation(translation)
+                    }
                 }
                 return answer
             }
@@ -319,6 +406,7 @@ private struct PendingPhrase: Sendable {
     let id: Int
     let samples: [Int16]
     let submittedAt: ContinuousClock.Instant
+    let gate: PhraseGate
 }
 
 private struct PendingSpeech: Sendable {
@@ -329,6 +417,8 @@ private struct PendingSpeech: Sendable {
 private struct ModelAnswer: Sendable {
     var text = ""
     var firstTokenSeconds: Double?
+    /// The translation went to the voice as soon as its line was complete.
+    var spokeEarly = false
 }
 
 /// The model ran past `Configuration.modelTimeout` on a phrase.

@@ -1,9 +1,9 @@
 import Foundation
 import GemmaEngine
-import KokoroEngine
 import ModelStore
 import Observation
 import os
+import SupertonicEngine
 import SwiftUI
 import TranslatorCore
 
@@ -13,9 +13,14 @@ import TranslatorCore
 final class AppModel {
     /// What the app downloads, in order. The voice goes first: it's small, so a broken
     /// connection shows up early.
-    static let packs = [ModelCatalog.kokoro, ModelCatalog.gemmaE2B]
+    static let packs = [ModelCatalog.supertonic, ModelCatalog.gemmaE2B]
     static let gemmaPack = ModelCatalog.gemmaE2B
     static var downloadSize: Int64 { packs.reduce(0) { $0 + $1.totalSize } }
+
+    /// How many earlier phrases go with each one as context, when that's on. The svc keeps 10;
+    /// fewer make each prompt shorter, so Gemma starts sooner, and 3 still carry what was
+    /// just said.
+    static let contextPhrases = 3
 
     /// The phrase detector's loudness threshold: the slider's range, and where it starts.
     static let thresholdRange = 0.002...0.05
@@ -111,14 +116,26 @@ final class AppModel {
         }
     }
 
-    /// Whether each phrase goes to Gemma with the session's last 10 phrases as context, as
-    /// the svc does. On by default: the pipeline's prompt marks them as reference only, so
-    /// E2B no longer repeats them in its answer. Kept across launches.
+    /// Whether each phrase goes to Gemma with the session's last `contextPhrases` phrases as
+    /// context, as the svc does with 10. On by default: the pipeline's prompt marks them as
+    /// reference only, so E2B no longer repeats them in its answer. Kept across launches.
     var usesContext: Bool {
         get { storedUsesContext }
         set {
             storedUsesContext = newValue
             UserDefaults.standard.set(newValue, forKey: Keys.usesContext)
+        }
+    }
+
+    /// Whether Gemma writes the translation before the transcript, so the voice starts sooner.
+    /// On by default. On the Mac, over 150 phrases, it kept 28 of 30 numbers where the
+    /// transcript first kept 30, and its Hindi transcripts were sometimes romanized. Kept
+    /// across launches, and applies from the next Start.
+    var translatesFirst: Bool {
+        get { storedTranslatesFirst }
+        set {
+            storedTranslatesFirst = newValue
+            UserDefaults.standard.set(newValue, forKey: Keys.translatesFirst)
         }
     }
 
@@ -131,8 +148,8 @@ final class AppModel {
         }
     }
 
-    /// Experimental: LiteRT-LM's speculative decoding for Gemma. Off by default. Kept across
-    /// launches, and applies from the next phrase.
+    /// LiteRT-LM's speculative decoding for Gemma, still experimental there. On by default,
+    /// when the drafter loads with Gemma. Kept across launches, and applies from the next phrase.
     var usesSpeculativeDecoding: Bool {
         get { storedSpeculativeDecoding }
         set {
@@ -157,14 +174,15 @@ final class AppModel {
     private var storedDirection: Direction
     private var storedThreshold: Double
     private var storedUsesContext: Bool
+    private var storedTranslatesFirst: Bool
     private var storedTheme: SoundscapeTheme
     private var storedSpeculativeDecoding: Bool
     @ObservationIgnored private var didLaunch = false
     @ObservationIgnored private var didRunLaunchDiagnostics = false
     @ObservationIgnored private var downloadTask: Task<Void, Never>?
     /// Made from a verified pack, and kept until Translator goes to the background or the
-    /// pack is deleted. espeak-ng starts only once per process, and stays for later voices.
-    @ObservationIgnored private var voice: (voice: SherpaKokoroVoice, seconds: Double)?
+    /// pack is deleted.
+    @ObservationIgnored private var voice: (voice: SupertonicVoice, seconds: Double)?
     @ObservationIgnored private var isInBackground = false
     /// Translator is on screen and can take input: not behind Control Center, a call or the
     /// app switcher.
@@ -174,6 +192,9 @@ final class AppModel {
     @ObservationIgnored private var sessionStop: Task<Void, Never>?
     /// The last unload, which a load waits for.
     @ObservationIgnored private var unload: Task<Void, Never>?
+    /// The warm-up after a load, stopped when Translator leaves the screen: the GPU is off
+    /// limits in the background.
+    @ObservationIgnored private var warmUp: Task<Void, Never>?
     #if os(iOS)
     @ObservationIgnored private let stallWatch = StallWatch()
     #endif
@@ -182,8 +203,10 @@ final class AppModel {
         static let direction = "direction"
         static let threshold = "micThreshold"
         static let usesContext = "usesContext"
+        static let translatesFirst = "translatesFirst"
         static let theme = "theme"
-        static let speculativeDecoding = "speculativeDecoding"
+        // A new key, so the old setting, off by default, doesn't carry over.
+        static let speculativeDecoding = "usesSpeculativeDecoding"
     }
 
     init() {
@@ -192,8 +215,9 @@ final class AppModel {
         let threshold = UserDefaults.standard.object(forKey: Keys.threshold) as? Double ?? Self.defaultThreshold
         storedThreshold = min(max(threshold, Self.thresholdRange.lowerBound), Self.thresholdRange.upperBound)
         storedUsesContext = UserDefaults.standard.object(forKey: Keys.usesContext) as? Bool ?? true
+        storedTranslatesFirst = UserDefaults.standard.object(forKey: Keys.translatesFirst) as? Bool ?? true
         storedTheme = UserDefaults.standard.string(forKey: Keys.theme).flatMap(SoundscapeTheme.init(rawValue:)) ?? .neon
-        storedSpeculativeDecoding = UserDefaults.standard.bool(forKey: Keys.speculativeDecoding)
+        storedSpeculativeDecoding = UserDefaults.standard.object(forKey: Keys.speculativeDecoding) as? Bool ?? true
     }
 
     // MARK: Files
@@ -206,9 +230,21 @@ final class AppModel {
         stallWatch.context = { [weak self] in self?.activity ?? "" }
         stallWatch.start()
         #endif
+        await removeKokoro()
         await checkFiles()
         if setup == .ready {
             await loadEngines()
+        }
+    }
+
+    /// Deletes Kokoro's files, about 350 MB that nothing uses since Supertonic replaced it.
+    private func removeKokoro() async {
+        guard FileManager.default.fileExists(atPath: store.folder(for: ModelCatalog.kokoro).path) else { return }
+        do {
+            try await store.delete(ModelCatalog.kokoro)
+            PerfLog.note("deleted Kokoro's files")
+        } catch {
+            PerfLog.note("couldn't delete Kokoro's files: \(describe(error))")
         }
     }
 
@@ -304,10 +340,9 @@ final class AppModel {
         // Two copies at once would take twice the memory, so the last unload finishes first.
         await unload?.value
         do {
-            // sherpa-onnx ends the process on some corrupt files instead of throwing, so the
-            // voice is made only from a verified pack. An unchecked one would crash every
-            // launch, before Setup could repair the files.
-            guard await store.isReady(ModelCatalog.kokoro), await store.isReady(Self.gemmaPack) else {
+            // The engines are made only from verified packs, so a damaged file goes back to
+            // Setup to be fetched again instead of failing every launch.
+            guard await store.isReady(ModelCatalog.supertonic), await store.isReady(Self.gemmaPack) else {
                 loading = .idle
                 await checkFiles()
                 return
@@ -316,13 +351,14 @@ final class AppModel {
             let modelURL = store.location(of: file, in: Self.gemmaPack)
             // The voice is CPU work, so it overlaps Gemma's file reads and GPU setup.
             async let voiceLoad = loadedVoice()
-            async let modelLoad = Engines.loadModel(modelURL, cacheDirectory: cacheDirectory)
+            var settings = Engines.gemmaSettings
+            settings.loadsDrafter = usesSpeculativeDecoding
+            async let modelLoad = Engines.loadModel(modelURL, cacheDirectory: cacheDirectory, settings: settings)
             let (voice, model) = try await (voiceLoad, modelLoad)
             model.model.usesSpeculativeDecoding = usesSpeculativeDecoding
             engines = Engines(
                 model: model.model,
                 voice: voice.voice,
-                systemVoice: SystemVoice(),
                 modelName: file.name,
                 modelLoadSeconds: model.seconds,
                 voiceLoadSeconds: voice.seconds
@@ -344,10 +380,39 @@ final class AppModel {
             unloadEngines()
             return
         }
+        if let engines {
+            let warming = Task.detached(priority: .userInitiated) { await Self.warmUp(engines) }
+            warmUp = warming
+            await warming.value
+            warmUp = nil
+        }
         if Self.runsDiagnosticsAtLaunch, !didRunLaunchDiagnostics {
             didRunLaunchDiagnostics = true
             showsLaunchDiagnostics = true
             runDiagnostics()
+        }
+    }
+
+    /// Runs a bundled recording through Gemma and a sentence through the voice, unheard, so a
+    /// session's first phrase doesn't pay for their first run: on the phone its text took 1.5 s
+    /// where the next phrase's took 0.6. Start works meanwhile.
+    private nonisolated static func warmUp(_ engines: Engines) async {
+        guard let url = Bundle.main.url(forResource: "en-01", withExtension: "wav", subdirectory: "Fixtures/wav"),
+              let wav = try? Data(contentsOf: url)
+        else { return }
+        let start = ContinuousClock.now
+        let direction = Direction(source: .english, target: .spanish)
+        let prompts = TranslationPipeline.Configuration(direction: direction).prompts.build(context: [], direction: direction)
+        do {
+            // Cancelling the task ends the stream, which stops Gemma.
+            for try await _ in engines.model.translate(audioWAV: wav, systemPrompt: prompts.system, userPrompt: prompts.user) {}
+            try Task.checkCancellation()
+            _ = try await engines.voice.synthesize("Hola, ¿cómo estás?", language: .spanish)
+            PerfLog.note("warmed up in \(Format.seconds(start.duration(to: .now).asSeconds))")
+        } catch is CancellationError {
+            PerfLog.note("warm-up stopped")
+        } catch {
+            PerfLog.note("warm-up failed: \(error)")
         }
     }
 
@@ -399,12 +464,9 @@ final class AppModel {
     }
 
     /// The voice, made the first time it's needed.
-    private func loadedVoice() async throws -> (voice: SherpaKokoroVoice, seconds: Double) {
+    private func loadedVoice() async throws -> (voice: SupertonicVoice, seconds: Double) {
         if let voice { return voice }
-        guard let espeakData = Bundle.main.url(forResource: "espeak-ng-data", withExtension: nil) else {
-            throw AppError.missingResource("espeak-ng-data")
-        }
-        let made = try await Engines.makeVoice(kokoroDirectory: store.folder(for: ModelCatalog.kokoro), espeakData: espeakData)
+        let made = try await Engines.makeVoice(directory: store.folder(for: ModelCatalog.supertonic))
         voice = made
         return made
     }
@@ -422,7 +484,8 @@ final class AppModel {
             direction: direction,
             engines: engines,
             silenceThreshold: micThreshold,
-            contextSize: usesContext ? ConversationContext.defaultMaxPhrases : 0
+            contextSize: usesContext ? Self.contextPhrases : 0,
+            translatesFirst: translatesFirst
         )
         do {
             try await session.start()
@@ -435,7 +498,8 @@ final class AppModel {
             return
         }
         self.session = session
-        PerfLog.noteMemory("session started, context \(usesContext ? "on" : "off"), speculative decoding \(usesSpeculativeDecoding ? "on" : "off")")
+        PerfLog.noteMemory("session started, context \(usesContext ? "on" : "off"), translation first \(translatesFirst ? "on" : "off"), "
+            + "speculative decoding \(usesSpeculativeDecoding ? "on" : "off")")
     }
 
     /// The Stop button, or Done once a session ended on its own: back to Start.
@@ -479,6 +543,7 @@ final class AppModel {
             }
         }
         diagnostics.stop()
+        warmUp?.cancel()
     }
 
     /// What the app is doing, for the stall notes.
@@ -530,7 +595,7 @@ final class AppModel {
     static func name(of pack: ModelPack) -> String {
         switch pack.id {
         case ModelCatalog.gemmaE2B.id: "Gemma 4 E2B"
-        case ModelCatalog.kokoro.id: "Kokoro voice"
+        case ModelCatalog.supertonic.id: "Supertonic voice"
         default: pack.id
         }
     }

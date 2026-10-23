@@ -12,7 +12,7 @@ struct DiagnosticsView: View {
             Section {
                 controls
             } footer: {
-                Text("Runs the \(Self.fixtureCount) bundled recordings through Gemma and Kokoro, one at a time, as engine-eval does on the Mac. It takes several minutes; keep Translator open.")
+                Text("Runs the \(Self.fixtureCount) bundled recordings through Gemma and Supertonic, one at a time, as engine-eval does on the Mac. It takes several minutes; keep Translator open.")
             }
             Section("Memory") {
                 MemoryRow()
@@ -146,7 +146,7 @@ private struct ResultRow: View {
         }
     }
 
-    /// Gemma's first token and total, Kokoro per sentence, and the first audio.
+    /// Gemma's first token and total, the voice per sentence, and the first audio.
     private var timings: String {
         var parts: [String] = []
         if let seconds = result.firstTokenSeconds {
@@ -156,7 +156,7 @@ private struct ResultRow: View {
             parts.append("text \(Format.seconds(seconds))")
         }
         if let sentences = result.synthesisSeconds, !sentences.isEmpty {
-            parts.append("Kokoro " + sentences.map { String(format: "%.1f", $0) }.joined(separator: ", ") + " s")
+            parts.append("voice " + sentences.map { String(format: "%.1f", $0) }.joined(separator: ", ") + " s")
         }
         if let seconds = result.firstAudioSeconds {
             parts.append("audio \(Format.seconds(seconds))")

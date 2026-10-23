@@ -1,8 +1,8 @@
 /// Builds the (system, user) prompt pair for one phrase. A 1:1 port of the svc's
-/// PromptBuilder, plus three options of the app's own (`preserveNumbers`,
-/// `avoidsSlang` and `contextStyle`), each off by default. The output format
-/// it asks for (a transcript line, then a "<Target>: <translation>" line) is what
-/// TranslationParser depends on, so keep the two in sync.
+/// PromptBuilder, plus four options of the app's own (`preserveNumbers`,
+/// `avoidsSlang`, `contextStyle` and `translationFirst`), each off by default. The
+/// output format it asks for (a "<Source>: <transcript>" line and a "<Target>:
+/// <translation>" line) is what TranslationParser depends on, so keep the two in sync.
 public struct PromptBuilder: Sendable {
     /// Each context text is cut to this many characters, counted in Unicode
     /// scalars like Python's len().
@@ -17,6 +17,10 @@ public struct PromptBuilder: Sendable {
     public let avoidsSlang: Bool
     /// How the earlier phrases go into the user prompt.
     public let contextStyle: ContextStyle
+    /// Asks for the translation line first and the transcript second. Not in the svc: the
+    /// voice can start as soon as the translation line is done, while Gemma is still
+    /// writing the transcript. Off by default, so the prompt stays svc-exact.
+    public let translationFirst: Bool
 
     /// - `svc`: the svc's. "Previous Context:" after the task, with the phrases in the
     ///   answer's own "English: …" form, which E2B often carries on into its answer.
@@ -34,13 +38,15 @@ public struct PromptBuilder: Sendable {
         truncateChars: Int = 200,
         preserveNumbers: Bool = false,
         avoidsSlang: Bool = false,
-        contextStyle: ContextStyle = .svc
+        contextStyle: ContextStyle = .svc,
+        translationFirst: Bool = false
     ) {
         precondition(truncateChars >= 0, "truncateChars must not be negative")
         self.truncateChars = truncateChars
         self.preserveNumbers = preserveNumbers
         self.avoidsSlang = avoidsSlang
         self.contextStyle = contextStyle
+        self.translationFirst = translationFirst
     }
 
     public func build(context: [Phrase], direction: Direction) -> (system: String, user: String) {
@@ -62,8 +68,9 @@ public struct PromptBuilder: Sendable {
             + (preserveNumbers ? Self.numbersDirective : "")
             + "\n"
             + "Strict Output Format (Exactly two lines):\n"
-            + "\(source): <verbatim transcript of the audio>\n"
-            + "\(target): <natural, idiomatic translation>"
+            + (translationFirst
+                ? "\(target): <natural, idiomatic translation>\n\(source): <verbatim transcript of the audio>"
+                : "\(source): <verbatim transcript of the audio>\n\(target): <natural, idiomatic translation>")
     }
 
     func userPrompt(context: [Phrase], direction: Direction) -> String {

@@ -36,6 +36,9 @@ public final class LiteRTGemmaModel: TranslationModel {
         public var seed: Int32?
         /// Puts the audio before the text in the user message. The svc sends the text first.
         public var audioFirst = false
+        /// Loads the speculative-decoding drafter with the model, so the first phrase that
+        /// uses it doesn't wait for it. Without it, that phrase loads the drafter.
+        public var loadsDrafter = false
 
         public init() {}
 
@@ -68,7 +71,8 @@ public final class LiteRTGemmaModel: TranslationModel {
 
     /// Whether the next phrases use LiteRT-LM's speculative decoding (experimental): the
     /// model's multi-token drafter guesses a few tokens ahead and Gemma checks them in one
-    /// step. LiteRT-LM loads the drafter the first time it's used. Off by default.
+    /// step. The drafter loads with the model under `Settings.loadsDrafter`, or else the
+    /// first time it's used. Off by default.
     public var usesSpeculativeDecoding: Bool {
         get { speculativeDecoding.withLock { $0 } }
         set { speculativeDecoding.withLock { $0 = newValue } }
@@ -87,6 +91,9 @@ public final class LiteRTGemmaModel: TranslationModel {
         settings: Settings = Settings()
     ) async throws -> LiteRTGemmaModel {
         try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        // Read once, when the engine is created.
+        ExperimentalFlags.optIntoExperimentalAPIs()
+        ExperimentalFlags.enableSpeculativeDecoding = settings.loadsDrafter ? true : nil
         let engine = Engine(engineConfig: try EngineConfig(
             modelPath: modelURL.path,
             backend: settings.engineBackend,

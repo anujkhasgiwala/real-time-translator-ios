@@ -52,11 +52,61 @@ public enum TranslationParser {
         return ParsedTranslation(source: source, target: lastLabelValue)
     }
 
+    /// Splits Gemma's answer by its labels, in either order: the line labeled with the target
+    /// language is the translation, and the one labeled with the source language the
+    /// transcript. A transcript without its label is the unlabeled lines. With no line labeled
+    /// with the target language, it falls back to `parse(_:)`, the svc's rule.
+    public static func parse(_ raw: String, direction: Direction) throws -> ParsedTranslation {
+        let lines = raw.split(whereSeparator: \.isNewline)
+            .map(String.init)
+            .filter { !$0.trimmed.isEmpty }
+        guard !lines.isEmpty else { throw TranslationParseError.emptyOutput }
+
+        var target: String?
+        var source: String?
+        var unlabeled: [String] = []
+        for line in lines {
+            if let parts = labeledParts(line) {
+                if target == nil, isLabel(parts.label, of: direction.target) {
+                    target = parts.value
+                    continue
+                }
+                if source == nil, isLabel(parts.label, of: direction.source) {
+                    source = parts.value
+                    continue
+                }
+            }
+            unlabeled.append(line.trimmed)
+        }
+        guard let target, !target.isEmpty else { return try parse(raw) }
+        let transcript = source ?? unlabeled.joined(separator: " ").trimmed
+        guard !transcript.isEmpty else { throw TranslationParseError.emptySource }
+        return ParsedTranslation(source: transcript, target: target)
+    }
+
+    /// The translation in `partial`, an answer still coming in, once its line is complete: a
+    /// line labeled with the target language, with text after the label, and a line break
+    /// after it. Nil until then.
+    public static func completedTranslation(in partial: String, direction: Direction) -> String? {
+        guard let lastBreak = partial.lastIndex(where: \.isNewline) else { return nil }
+        for line in partial[..<lastBreak].split(whereSeparator: \.isNewline) {
+            if let parts = labeledParts(String(line)), isLabel(parts.label, of: direction.target), !parts.value.isEmpty {
+                return parts.value
+            }
+        }
+        return nil
+    }
+
     /// The trimmed value after a "Label:" prefix, or nil if the line has no label.
     /// Same pattern as the svc: `^\s*([A-Za-z][A-Za-z\s.()]*?)\s*:\s*(.*)$`, except that
     /// the full-width colon of Japanese text ("Japanese：") counts as a colon too. The
     /// punctuation in the label class tolerates qualified labels like "English (US):".
     static func labeledValue(_ line: String) -> String? {
+        labeledParts(line)?.value
+    }
+
+    /// The label and the trimmed value of a "Label: value" line.
+    static func labeledParts(_ line: String) -> (label: String, value: String)? {
         // A line without a colon can't match. Checking first also avoids the pattern's
         // slow backtracking on colon-free lines with long runs of spaces.
         guard line.contains(where: { $0 == ":" || $0 == "：" }),
@@ -64,6 +114,11 @@ public enum TranslationParser {
         else {
             return nil
         }
-        return String(match.output.2).trimmed
+        return (String(match.output.1), String(match.output.2).trimmed)
+    }
+
+    /// Whether `label` names `language`: "Spanish", or a qualified "English (US)".
+    private static func isLabel(_ label: String, of language: Language) -> Bool {
+        label.lowercased().hasPrefix(language.rawValue.lowercased())
     }
 }

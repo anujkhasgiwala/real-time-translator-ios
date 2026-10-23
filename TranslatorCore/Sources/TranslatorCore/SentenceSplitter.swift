@@ -58,8 +58,9 @@ public enum SentenceSplitter {
 
     /// The pieces the voice speaks: `split(_:)`'s sentences, with a sentence shorter than
     /// `minimumCharacters` joined to the next one, and a short last one to the one before.
-    /// Kokoro picks its voice style by input length, and a lone "¡Hola!" sounds wrong.
-    public static func speechPieces(_ text: String, minimumCharacters: Int = 30) -> [String] {
+    /// Only a fragment like "Sí." or "OK." is joined: a first sentence of its own is
+    /// synthesized sooner, so the voice starts sooner.
+    public static func speechPieces(_ text: String, minimumCharacters: Int = 8) -> [String] {
         var pieces: [String] = []
         var pending = ""
         for sentence in split(text) {

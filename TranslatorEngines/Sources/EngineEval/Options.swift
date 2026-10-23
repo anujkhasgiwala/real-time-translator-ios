@@ -18,6 +18,7 @@ struct Options {
           --activation automatic|float16|float32  default: automatic
           --svc-prompt                            the svc's exact prompt, without the NUMBERS directive
           --svc-dialect                           the svc's DIALECT ALIGNMENT directive, which favors idioms
+          --translation-first                     ask for the translation line before the transcript, as the app does
           --temperature <t>                       sampling temperature (default: 1.0)
           --audio-first                           send the audio before the text
           --seed <n>                              fixed sampler seed (default: a fresh one per phrase)
@@ -35,6 +36,7 @@ struct Options {
     var settings: LiteRTGemmaModel.Settings
     var preserveNumbers = true
     var avoidsSlang = true
+    var translationFirst = false
     var only: Set<String> = []
     var repeatCount = 1
     var kokoro: URL?
@@ -49,6 +51,7 @@ struct Options {
         settings.backend = .cpu  // the phone uses the GPU; on the Mac, the CPU is the reference
         var preserveNumbers = true
         var avoidsSlang = true
+        var translationFirst = false
         var only: Set<String> = []
         var repeatCount = 1
         var kokoro: URL?
@@ -86,6 +89,8 @@ struct Options {
                 avoidsSlang = false
             case "--svc-dialect":
                 avoidsSlang = false
+            case "--translation-first":
+                translationFirst = true
             case "--temperature":
                 let text = try value(of: flag)
                 guard let temperature = Float(text), temperature >= 0 else {
@@ -134,6 +139,7 @@ struct Options {
             settings: settings,
             preserveNumbers: preserveNumbers,
             avoidsSlang: avoidsSlang,
+            translationFirst: translationFirst,
             only: only,
             repeatCount: repeatCount,
             kokoro: kokoro,
@@ -145,11 +151,12 @@ struct Options {
 
     /// The prompt, as the header and the record name it.
     var promptName: String {
-        switch (preserveNumbers, avoidsSlang) {
+        let name = switch (preserveNumbers, avoidsSlang) {
         case (false, false): "svc"
         case (true, false): "numbers"
         case (_, true): "everyday"
         }
+        return translationFirst ? name + "+translation-first" : name
     }
     /// The order of the user message's parts, as the header and the record name it.
     var orderName: String { settings.audioFirst ? "audio-first" : "text-first" }

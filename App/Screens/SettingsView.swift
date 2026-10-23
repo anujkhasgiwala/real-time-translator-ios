@@ -10,24 +10,24 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var model = model
         Form {
-            Section {
+            Section("Models") {
                 LabeledContent("Translation", value: "Gemma 4 E2B, on the GPU")
-                LabeledContent("Voice", value: "Kokoro")
-                LabeledContent("Japanese and Malay voice", value: "The iPhone's")
-            } header: {
-                Text("Models")
-            } footer: {
-                Text("Kokoro can't speak Japanese or Malay, so the iPhone's own voices do, also on the phone. A better voice downloaded in the iPhone's Settings, under Accessibility, is used once it's there.")
+                LabeledContent("Voice", value: "Supertonic 3")
             }
             Section {
                 Toggle("Use earlier phrases as context", isOn: $model.usesContext)
             } footer: {
-                Text("When on, Gemma hears each phrase with the session's last 10, as the web app's server does, marked as reference only, so it translates just the new phrase. It applies from the next Start.")
+                Text("When on, Gemma hears each phrase with the session's last 3, marked as reference only, so it translates just the new phrase. The web app's server sends 10; fewer keep the prompt short, so answers come sooner. It applies from the next Start.")
+            }
+            Section {
+                Toggle("Translation first", isOn: $model.translatesFirst)
+            } footer: {
+                Text("When on, Gemma writes the translation before the transcript, so the voice starts about 0.2 s sooner. On the Mac it slipped a number slightly more often, and some Hindi transcripts came out in Latin letters. It applies from the next Start.")
             }
             Section {
                 Toggle("Speculative decoding", isOn: $model.usesSpeculativeDecoding)
             } footer: {
-                Text("Experimental. Gemma's draft model guesses a few words ahead and Gemma checks them in one step, which can make answers faster. The first phrase with it on takes longer while the draft model loads. It applies from the next phrase.")
+                Text("On by default. Gemma's draft model guesses a few words ahead and Gemma checks them in one step, which can make answers faster. The draft model loads with Gemma; turned on later, it loads with the first phrase, which takes longer. It applies from the next phrase.")
             }
             Section {
                 ForEach(storage) { item in

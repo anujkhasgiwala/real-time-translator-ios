@@ -31,11 +31,8 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: App
-      # Folder references, so the subfolders survive in the bundle: Kokoro reads
-      # espeak-ng-data/ as a tree, and FixtureEval reads Fixtures/wav/<id>.wav.
-      - path: Vendor/espeak-ng-data
-        type: folder
-        buildPhase: resources
+      # A folder reference, so the subfolder survives in the bundle: FixtureEval reads
+      # Fixtures/wav/<id>.wav.
       - path: Fixtures
         type: folder
         buildPhase: resources
@@ -45,7 +42,7 @@ targets:
       - package: TranslatorEngines
         product: GemmaEngine
       - package: TranslatorEngines
-        product: KokoroEngine
+        product: SupertonicEngine
       - package: TranslatorEngines
         product: ModelStore
       - package: TranslatorEngines

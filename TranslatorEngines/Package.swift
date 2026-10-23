@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .library(name: "GemmaEngine", targets: ["GemmaEngine"]),
         .library(name: "KokoroEngine", targets: ["KokoroEngine"]),
+        .library(name: "SupertonicEngine", targets: ["SupertonicEngine"]),
         .library(name: "FixtureEval", targets: ["FixtureEval"]),
         .library(name: "ModelStore", targets: ["ModelStore"]),
         .executable(name: "engine-eval", targets: ["EngineEval"]),
@@ -15,6 +16,8 @@ let package = Package(
         .package(path: "../TranslatorCore"),
         .package(url: "https://github.com/google-ai-edge/LiteRT-LM", exact: "0.18.0"),
         .package(url: "https://github.com/k2-fsa/sherpa-onnx", exact: "1.13.8"),
+        // The ONNX Runtime sherpa-onnx links, pinned to the same version so there's one copy.
+        .package(url: "https://github.com/csukuangfj/onnxruntime-libs", exact: "1.28.2"),
     ],
     targets: [
         .target(name: "GemmaEngine", dependencies: [
@@ -25,6 +28,11 @@ let package = Package(
             "TranslatorCore",
             "ModelStore",
             .product(name: "sherpa-onnx", package: "sherpa-onnx"),
+        ]),
+        .target(name: "SupertonicEngine", dependencies: [
+            "TranslatorCore",
+            "ModelStore",
+            .product(name: "OnnxRuntimeKit", package: "onnxruntime-libs"),
         ]),
         .target(name: "FixtureEval", dependencies: ["TranslatorCore"]),
         .target(name: "ModelStore"),

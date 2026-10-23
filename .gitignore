@@ -10,7 +10,7 @@ build/
 .swiftpm/
 Package.resolved
 
-# Kokoro's espeak-ng data, bundled into the app (scripts/fetch-kokoro.sh Vendor --espeak-only)
+# Kokoro's espeak-ng data, which the app bundled before Supertonic replaced Kokoro
 Vendor/
 
 # Local signing config (team id)

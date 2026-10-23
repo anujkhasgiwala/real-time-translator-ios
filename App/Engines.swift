@@ -1,24 +1,17 @@
 import Foundation
 import GemmaEngine
-import KokoroEngine
+import SupertonicEngine
 import TranslatorCore
 
 /// The two engines, loaded once and shared by every session and by Diagnostics. A
 /// session makes its own pipeline around them.
 struct Engines: Sendable {
     let model: LiteRTGemmaModel
-    let voice: SherpaKokoroVoice
-    /// The iPhone's own voices, for the languages Kokoro can't speak.
-    let systemVoice: SystemVoice
+    let voice: SupertonicVoice
     /// The model file's name, for Diagnostics' records.
     let modelName: String
     let modelLoadSeconds: Double
     let voiceLoadSeconds: Double
-
-    /// What a session speaks with.
-    var speech: Voices {
-        Voices(kokoro: voice, system: systemVoice)
-    }
 
     /// The phone runs Gemma on the GPU, with LiteRT-LM's defaults otherwise.
     static let gemmaSettings: LiteRTGemmaModel.Settings = {
@@ -27,16 +20,21 @@ struct Engines: Sendable {
         return settings
     }()
 
-    /// Creates the Kokoro voice. It's synchronous and loads about 330 MB, so it runs off
-    /// the caller's actor.
+    /// Creates the Supertonic voice. It's synchronous and loads about 400 MB, so it runs off
+    /// the caller's actor. `directory` must hold files that `ModelStore` has verified.
     ///
-    /// `kokoroDirectory` must hold files that `ModelStore` has verified: sherpa-onnx ends
-    /// the process on some corrupt files instead of throwing. espeak-ng starts once per
-    /// process, with the first voice's `espeakData`.
-    static func makeVoice(kokoroDirectory: URL, espeakData: URL) async throws -> (voice: SherpaKokoroVoice, seconds: Double) {
+    /// Launched with `-voiceSteps <n>` or `-voiceThreads <n>`, it uses those instead of the
+    /// voice's defaults, so they can be measured on the phone.
+    static func makeVoice(directory: URL) async throws -> (voice: SupertonicVoice, seconds: Double) {
         let start = ContinuousClock.now
+        let steps = UserDefaults.standard.integer(forKey: "voiceSteps")
+        let threads = UserDefaults.standard.integer(forKey: "voiceThreads")
         let voice = try await Task.detached(priority: .userInitiated) {
-            try SherpaKokoroVoice(modelDirectory: kokoroDirectory, espeakData: espeakData)
+            try SupertonicVoice(
+                modelDirectory: directory,
+                steps: steps > 0 ? steps : SupertonicVoice.defaultSteps,
+                threads: threads > 0 ? threads : SupertonicVoice.defaultThreads
+            )
         }.value
         return (voice, start.duration(to: .now).asSeconds)
     }
@@ -54,27 +52,3 @@ struct Engines: Sendable {
     }
 }
 
-/// Kokoro for the languages it has a voice for, and the iPhone's own voice for the rest:
-/// Japanese and Malay (see `SystemVoice`).
-struct Voices: SpeechSynthesizer {
-    let kokoro: SherpaKokoroVoice
-    let system: SystemVoice
-
-    func synthesize(_ text: String, language: Language) async throws -> SynthesizedAudio {
-        if Self.usesKokoro(language) {
-            return try await kokoro.synthesize(text, language: language)
-        }
-        return try await system.synthesize(text, language: language)
-    }
-
-    /// Loads the iPhone's voice for `language`, when it's the one that speaks it, so the
-    /// first phrase doesn't wait for it. Kokoro is loaded already.
-    func prepare(_ language: Language) {
-        guard !Self.usesKokoro(language) else { return }
-        system.prepare(language)
-    }
-
-    private static func usesKokoro(_ language: Language) -> Bool {
-        SherpaKokoroVoice.voices[language] != nil
-    }
-}
