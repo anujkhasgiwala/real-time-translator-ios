@@ -10,9 +10,14 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var model = model
         Form {
-            Section("Models") {
+            Section {
                 LabeledContent("Translation", value: "Gemma 4 E2B, on the GPU")
                 LabeledContent("Voice", value: "Kokoro")
+                LabeledContent("Japanese and Malay voice", value: "The iPhone's")
+            } header: {
+                Text("Models")
+            } footer: {
+                Text("Kokoro can't speak Japanese or Malay, so the iPhone's own voices do, also on the phone. A better voice downloaded in the iPhone's Settings, under Accessibility, is used once it's there.")
             }
             Section {
                 Toggle("Use earlier phrases as context", isOn: $model.usesContext)

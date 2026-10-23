@@ -7,6 +7,8 @@ public enum Language: String, CaseIterable, Codable, Sendable, Identifiable {
     case hindi = "Hindi"
     case french = "French"
     case italian = "Italian"
+    case japanese = "Japanese"
+    case malay = "Malay"
 
     public var id: String { rawValue }
 
@@ -16,7 +18,9 @@ public enum Language: String, CaseIterable, Codable, Sendable, Identifiable {
         switch self {
         case .english: "American English"
         case .spanish: "Latin American Spanish"
-        case .hindi, .french, .italian: rawValue
+        // The Malay of Malaysia ("nak", "kat", "tandas"), not Indonesian, which is close to it.
+        case .malay: "Malaysian Malay"
+        case .hindi, .french, .italian, .japanese: rawValue
         }
     }
 }

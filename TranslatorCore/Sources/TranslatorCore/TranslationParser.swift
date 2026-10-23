@@ -53,13 +53,14 @@ public enum TranslationParser {
     }
 
     /// The trimmed value after a "Label:" prefix, or nil if the line has no label.
-    /// Same pattern as the svc: `^\s*([A-Za-z][A-Za-z\s.()]*?)\s*:\s*(.*)$`. The
+    /// Same pattern as the svc: `^\s*([A-Za-z][A-Za-z\s.()]*?)\s*:\s*(.*)$`, except that
+    /// the full-width colon of Japanese text ("Japanese：") counts as a colon too. The
     /// punctuation in the label class tolerates qualified labels like "English (US):".
     static func labeledValue(_ line: String) -> String? {
         // A line without a colon can't match. Checking first also avoids the pattern's
         // slow backtracking on colon-free lines with long runs of spaces.
-        guard line.contains(":" as Character),
-              let match = line.wholeMatch(of: #/\s*([A-Za-z][A-Za-z\s.()]*?)\s*:\s*(.*)/#)
+        guard line.contains(where: { $0 == ":" || $0 == "：" }),
+              let match = line.wholeMatch(of: #/\s*([A-Za-z][A-Za-z\s.()]*?)\s*[:：]\s*(.*)/#)
         else {
             return nil
         }

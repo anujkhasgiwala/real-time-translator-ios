@@ -1,6 +1,16 @@
 # Real-time translator for iPhone
 
-An on-device translator. Gemma 4 E2B (on LiteRT-LM) hears and translates each phrase, and Kokoro (on sherpa-onnx) speaks the translation, all on the phone. The design is in `docs/superpowers/specs/2026-10-18-ios-on-device-translator-design.md`.
+An on-device translator. Gemma 4 E2B (on LiteRT-LM) hears and translates each phrase, and Kokoro (on sherpa-onnx) speaks the translation, or the iPhone's own voices for Japanese and Malay, all on the phone. The design is in `docs/superpowers/specs/2026-10-18-ios-on-device-translator-design.md`.
+
+## Languages
+
+English, Spanish, Hindi, French, Italian, Japanese and Malay, in either direction.
+
+Kokoro speaks the first five. Japanese and Malay use the iPhone's own voices (AVSpeechSynthesizer, also on the device), for two reasons:
+- **Japanese:** sherpa-onnx's Kokoro skips every kanji. Even with the kanji turned into kana first, Gemma on the Mac heard back only 3 of 7 test sentences correctly, and misheard the numbers.
+- **Malay:** Kokoro has no Malay voice. Through espeak-ng's Malay, about half the test sentences came through.
+
+The iPhone's Kyoko and Amira came through in 12 of 12. The app picks the best voice installed for each language, so an Enhanced or Premium voice downloaded in the iPhone's Settings, under Accessibility, replaces the compact one.
 
 ## Run on the iPhone
 

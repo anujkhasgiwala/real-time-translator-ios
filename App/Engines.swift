@@ -8,10 +8,17 @@ import TranslatorCore
 struct Engines: Sendable {
     let model: LiteRTGemmaModel
     let voice: SherpaKokoroVoice
+    /// The iPhone's own voices, for the languages Kokoro can't speak.
+    let systemVoice: SystemVoice
     /// The model file's name, for Diagnostics' records.
     let modelName: String
     let modelLoadSeconds: Double
     let voiceLoadSeconds: Double
+
+    /// What a session speaks with.
+    var speech: Voices {
+        Voices(kokoro: voice, system: systemVoice)
+    }
 
     /// The phone runs Gemma on the GPU, with LiteRT-LM's defaults otherwise.
     static let gemmaSettings: LiteRTGemmaModel.Settings = {
@@ -44,5 +51,30 @@ struct Engines: Sendable {
         let start = ContinuousClock.now
         let model = try await LiteRTGemmaModel.load(modelURL: modelURL, cacheDirectory: cacheDirectory, settings: settings)
         return (model, start.duration(to: .now).asSeconds)
+    }
+}
+
+/// Kokoro for the languages it has a voice for, and the iPhone's own voice for the rest:
+/// Japanese and Malay (see `SystemVoice`).
+struct Voices: SpeechSynthesizer {
+    let kokoro: SherpaKokoroVoice
+    let system: SystemVoice
+
+    func synthesize(_ text: String, language: Language) async throws -> SynthesizedAudio {
+        if Self.usesKokoro(language) {
+            return try await kokoro.synthesize(text, language: language)
+        }
+        return try await system.synthesize(text, language: language)
+    }
+
+    /// Loads the iPhone's voice for `language`, when it's the one that speaks it, so the
+    /// first phrase doesn't wait for it. Kokoro is loaded already.
+    func prepare(_ language: Language) {
+        guard !Self.usesKokoro(language) else { return }
+        system.prepare(language)
+    }
+
+    private static func usesKokoro(_ language: Language) -> Bool {
+        SherpaKokoroVoice.voices[language] != nil
     }
 }

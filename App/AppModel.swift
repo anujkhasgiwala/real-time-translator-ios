@@ -322,6 +322,7 @@ final class AppModel {
             engines = Engines(
                 model: model.model,
                 voice: voice.voice,
+                systemVoice: SystemVoice(),
                 modelName: file.name,
                 modelLoadSeconds: model.seconds,
                 voiceLoadSeconds: voice.seconds

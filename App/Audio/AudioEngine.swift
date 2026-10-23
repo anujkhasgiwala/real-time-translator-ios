@@ -19,8 +19,9 @@ enum AudioEngineError: LocalizedError {
 /// - **Mic:** voice processing on the input node (echo cancellation, noise suppression and
 ///   gain control), a tap of about 100 ms, and an AVAudioConverter to 16 kHz mono Int16.
 ///   The blocks come out of the stream `start()` returns, each with the time it arrived.
-/// - **Speaker:** an AVAudioPlayerNode for Kokoro's 24 kHz mono Float32, into the main
-///   mixer. A buffer's completion fires once it has been heard.
+/// - **Speaker:** an AVAudioPlayerNode for Kokoro's 24 kHz mono Float32, which
+///   SystemVoice converts to as well, into the main mixer. A buffer's completion fires
+///   once it has been heard.
 /// - **Levels** for the visualizer, written by taps and read on the main actor.
 ///
 /// Make one per session. Everything runs on the main actor except the taps and the
@@ -32,7 +33,7 @@ final class AudioEngine {
     /// The mic's rate after conversion: the rate PhraseSegmenter and the pipeline's
     /// `inputSampleRate` share.
     nonisolated static let micSampleRate = 16_000
-    /// Kokoro's rate.
+    /// Kokoro's rate, which SystemVoice converts to.
     nonisolated static let playbackSampleRate = 24_000
 
     /// Called when the system stops the engine, as a route or format change can.
@@ -317,7 +318,7 @@ final class MicConverter: @unchecked Sendable {
 
 /// The one buffer a conversion gets, handed over once. A box rather than a captured
 /// `var`, since some SDKs make the converter's input block `@Sendable`.
-private final class PendingInput: @unchecked Sendable {
+final class PendingInput: @unchecked Sendable {
     private var buffer: AVAudioPCMBuffer?
 
     init(_ buffer: AVAudioPCMBuffer) {

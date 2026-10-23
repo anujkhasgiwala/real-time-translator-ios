@@ -110,7 +110,9 @@ final class TranslatorSession {
         var configuration = TranslationPipeline.Configuration(direction: direction)
         configuration.inputSampleRate = AudioEngine.micSampleRate
         configuration.contextSize = contextSize
-        let pipeline = TranslationPipeline(model: engines.model, voice: engines.voice, configuration: configuration)
+        let speech = engines.speech
+        speech.prepare(direction.target)
+        let pipeline = TranslationPipeline(model: engines.model, voice: speech, configuration: configuration)
         self.pipeline = pipeline
         let (phraseStream, phraseSink) = AsyncStream.makeStream(of: [Int16].self)
         phrases = phraseSink
@@ -256,7 +258,7 @@ final class TranslatorSession {
         if firstAudioSeconds[chunk.phraseID] == nil, let submitted = submittedAt[chunk.phraseID] {
             let seconds = submitted.duration(to: .now).asSeconds
             firstAudioSeconds[chunk.phraseID] = seconds
-            PerfLog.note("phrase \(chunk.phraseID): first audio \(Format.seconds(seconds))")
+            PerfLog.note("phrase \(chunk.phraseID): first audio \(Format.seconds(seconds)), voice \(Format.seconds(chunk.synthesisSeconds))")
         }
         // When this buffer starts the phone speaking, the phrase being captured ends here.
         if let phrase = capture.speechBufferScheduled() {
