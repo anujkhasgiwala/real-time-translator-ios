@@ -47,7 +47,8 @@ AltStore imitates Xcode's sign-in from a third-party app, and Apple's changes ha
 
 **The job:**
 - A LaunchAgent, `<bundle id prefix>.translator.renew`, in `~/Library/LaunchAgents`.
-- It runs `renew.sh check --device <udid>` every 2 hours, and at every login (`RunAtLoad`), so a restart needs nothing from you.
+- It runs `renew.sh check --device <udid>` on the hour (`StartCalendarInterval`), and at every login (`RunAtLoad`), so a restart needs nothing from you.
+- launchd runs a missed calendar run as soon as the Mac wakes. The first version used `StartInterval` every 2 hours, which launchd skips while the Mac sleeps. On 2026-11-16 a laptop asleep from 17:15 to 19:15 missed its 19:01 run.
 - The 2-day threshold gives it 2 days to catch the phone on a cable or the same Wi-Fi, and a renewal about every 5 days.
 
 **Logs:**
@@ -60,7 +61,7 @@ AltStore imitates Xcode's sign-in from a third-party app, and Apple's changes ha
   - the phone isn't reachable;
   - the build failed, with its first error;
   - Apple returned no new profile.
-- **An unreachable phone fails fast** at `app.sh`'s device check, and the job tries again 2 hours later.
+- **An unreachable phone fails fast** at `app.sh`'s device check, and the job tries again an hour later.
 - **A lock directory keeps two runs from overlapping.** A lock older than 2 hours is stale and is removed.
 
 ### The app

@@ -54,7 +54,7 @@ Settings → "Speculative decoding" is on by default: LiteRT-LM's draft model gu
 A free Apple ID's signature lasts 7 days, and rebuilding doesn't renew it: Xcode reuses its cached profile until that runs out. `scripts/renew.sh` sets that profile aside so Apple issues a new one, then builds and installs over the app, which keeps its models.
 
 ```sh
-scripts/renew.sh enable    # with the iPhone connected: the job that renews it, every 2 hours and at login
+scripts/renew.sh enable    # with the iPhone connected: the job that renews it, hourly, after the Mac wakes and at login
 scripts/renew.sh status    # when the signature runs out, whether the job is on, the log's end
 scripts/renew.sh now       # renew right away
 scripts/renew.sh disable   # remove the job

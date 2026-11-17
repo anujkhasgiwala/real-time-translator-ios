@@ -13,7 +13,12 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-16-signing-renewal-design.md`
 
-**Status:** Done in 95a40c1..0b6ceb2, and verified live: a renewal got a new profile while the old one was still valid, and the job is loaded. A follow-up halved the thresholds: renew below 2 days, and notify and warn in the last day. The code blocks below show the first version; the repo is the reference.
+**Status:** Done in 95a40c1..0b6ceb2, and verified live: a renewal got a new profile while the old one was still valid, and the job is loaded. Follow-ups:
+- the thresholds were halved: renew below 2 days, and notify and warn in the last day;
+- the job runs hourly on `StartCalendarInterval` instead of every 2 hours on `StartInterval`, which launchd skips while the Mac sleeps;
+- a renewal over Wi-Fi, with the phone locked, was verified.
+
+The code blocks below show the first version; the repo is the reference.
 
 ---
 

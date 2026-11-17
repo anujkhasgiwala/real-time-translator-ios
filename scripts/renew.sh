@@ -11,7 +11,7 @@ usage: scripts/renew.sh <command> [--device <id>]
 
   check     renew if the installed signature has fewer than 2 days left (what the job runs)
   now       renew whatever the date
-  enable    install the job that runs `check` every 2 hours and at login, and start it
+  enable    install the job that runs `check` hourly, after the Mac wakes and at login
   disable   stop the job and remove it
   status    when each installed signature runs out, whether the job is on, the log's end
 
@@ -246,6 +246,9 @@ trim_log() {
   fi
 }
 
+# The job runs on the hour, at login and after a wake. launchd skips a StartInterval
+# run that falls while the Mac sleeps, but runs a missed calendar run when it wakes,
+# which suits a laptop.
 IFS= read -r -d '' agent_writer <<'PY' || true
 import plistlib
 import sys
@@ -255,7 +258,7 @@ with open(path, "wb") as file:
     plistlib.dump({
         "Label": label,
         "ProgramArguments": ["/bin/bash", script, "check", "--device", udid],
-        "StartInterval": 7200,
+        "StartCalendarInterval": {"Minute": 0},
         "RunAtLoad": True,
         "StandardOutPath": log,
         "StandardErrorPath": log,
@@ -269,7 +272,7 @@ enable() {
   /usr/bin/python3 -I -c "$agent_writer" "$agent" "$label" "$root/scripts/renew.sh" "$udid" "$HOME/Library/Logs/translator-renew.log"
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
   launchctl bootstrap "gui/$(id -u)" "$agent"
-  echo "On: $label runs scripts/renew.sh check --device $udid every 2 hours and at login." >&2
+  echo "On: $label runs scripts/renew.sh check --device $udid hourly, after the Mac wakes and at login." >&2
   echo "Its log: $log_file" >&2
 }
 
@@ -290,7 +293,7 @@ status() {
   done
   [[ $found == true ]] || echo "No install recorded yet; scripts/app.sh install records one."
   if launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
-    echo "Job: on ($label, every 2 hours and at login)"
+    echo "Job: on ($label, hourly, after the Mac wakes and at login)"
   else
     echo "Job: off; scripts/renew.sh enable turns it on"
   fi
