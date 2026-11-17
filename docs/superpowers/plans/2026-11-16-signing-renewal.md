@@ -461,14 +461,15 @@ when() {
 }
 
 # Prints "<expiration> <creation> <uuid> <app id>" for a profile file, times in epoch
-# seconds, or nothing if it can't be read. plistlib's dates are naive UTC.
+# seconds, or nothing if it can't be read. plistlib's dates are naive UTC. It reads bytes,
+# because the macOS Python 3.9 plistlib.load seeks, which a pipe can't.
 IFS= read -r -d '' profile_reader <<'PY' || true
 import plistlib
 import sys
 from datetime import timezone
 
 try:
-    profile = plistlib.load(sys.stdin.buffer)
+    profile = plistlib.loads(sys.stdin.buffer.read())
     epoch = lambda date: int(date.replace(tzinfo=timezone.utc).timestamp())
     app_id = profile.get("Entitlements", {}).get("application-identifier", "")
     print(epoch(profile["ExpirationDate"]), epoch(profile["CreationDate"]), profile["UUID"], app_id)
@@ -706,7 +707,13 @@ case "$command" in
 esac
 ```
 
-- [ ] **Step 2: Syntax and the quiet paths**
+- [ ] **Step 2: Record an install made before `app.sh` recorded installs**
+
+Without a record, `check` renews, and installing ends the running app, which could be in the middle of its first model download. Today's install carried the profile Xcode still has cached, so copy that one. Its UUID is the one in the built app's `embedded.mobileprovision`, as `security cms -D -i` shows:
+
+Run: `mkdir -p build/installed && cp "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/<uuid>.mobileprovision" build/installed/<udid>.mobileprovision`
+
+- [ ] **Step 3: Syntax and the quiet paths**
 
 Run: `chmod +x scripts/renew.sh && bash -n scripts/renew.sh && scripts/renew.sh status && scripts/renew.sh check; echo "exit=$?"`
 Expected:
@@ -714,7 +721,7 @@ Expected:
 - `status` prints the iPhone's "signed until" date from today's install, and "Job: off";
 - `check` logs "signed until …; nothing to do" and exits 0.
 
-- [ ] **Step 3: Commit**
+- [ ] **Step 4: Commit**
 
 ```bash
 git add scripts/renew.sh
