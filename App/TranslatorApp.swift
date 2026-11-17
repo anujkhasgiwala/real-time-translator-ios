@@ -4,6 +4,10 @@ import SwiftUI
 struct TranslatorApp: App {
     @State private var model = AppModel()
 
+    init() {
+        Signing.noteAtLaunch()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()

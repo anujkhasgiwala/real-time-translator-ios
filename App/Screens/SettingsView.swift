@@ -14,6 +14,15 @@ struct SettingsView: View {
                 LabeledContent("Translation", value: "Gemma 4 E2B, on the GPU")
                 LabeledContent("Voice", value: "Supertonic 3")
             }
+            if let expirationText = Signing.expirationText {
+                Section {
+                    LabeledContent("Signed until", value: expirationText)
+                } header: {
+                    Text("Signature")
+                } footer: {
+                    Text("A free Apple ID signs Translator for 7 days. On the Mac, scripts/renew.sh installs a new signature when fewer than 4 days are left.")
+                }
+            }
             Section {
                 Toggle("Use earlier phrases as context", isOn: $model.usesContext)
             } footer: {

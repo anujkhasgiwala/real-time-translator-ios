@@ -18,6 +18,12 @@ struct StartView: View {
         @Bindable var model = model
         NavigationStack {
             Form {
+                if let warning = Signing.profile?.warning(now: .now) {
+                    Section {
+                        Label(warning, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
+                }
                 Section("Translate") {
                     Picker("From", selection: $model.sourceLanguage) {
                         ForEach(Language.allCases) { Text($0.rawValue).tag($0) }
