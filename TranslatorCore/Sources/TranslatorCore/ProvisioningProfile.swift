@@ -25,10 +25,11 @@ public struct ProvisioningProfile: Sendable, Equatable {
         self.expiration = expiration
     }
 
-    /// How long before the signature runs out the warning shows.
-    public static let warningLead: TimeInterval = 2 * 24 * 3600
+    /// How long before the signature runs out the warning shows: the second half of
+    /// `scripts/renew.sh`'s 2-day window, so it shows only once renewing has failed for a day.
+    public static let warningLead: TimeInterval = 24 * 3600
 
-    /// A warning for the Start screen in the signature's last 2 days and after it ran out,
+    /// A warning for the Start screen in the signature's last day and after it ran out,
     /// or nil before then.
     public func warning(now: Date) -> String? {
         let left = expiration.timeIntervalSince(now)
@@ -37,15 +38,8 @@ public struct ProvisioningProfile: Sendable, Equatable {
         guard left > 0 else {
             return "Translator's signature ran out, so it won't open again once it's closed. \(renew)"
         }
-        let when: String
-        if left < 3600 {
-            when = "in under an hour"
-        } else if left < 24 * 3600 {
-            let hours = Int(left / 3600)
-            when = hours == 1 ? "in 1 hour" : "in \(hours) hours"
-        } else {
-            when = "in 1 day"
-        }
+        let hours = Int(left / 3600)
+        let when = hours == 0 ? "in under an hour" : hours == 1 ? "in 1 hour" : "in \(hours) hours"
         return "Translator stops opening \(when). \(renew)"
     }
 }

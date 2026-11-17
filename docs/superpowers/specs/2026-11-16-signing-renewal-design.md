@@ -1,7 +1,7 @@
 # Keeping the Free Signature Renewed: Design
 
 - **Date:** 2026-11-16
-- **Status:** approved in chat (option 1, renew from the Mac, over AltStore)
+- **Status:** approved in chat (option 1, renew from the Mac, over AltStore). The thresholds were halved later the same day, at the owner's request: renew below 2 days instead of 4, and warn in the last day instead of the last 2.
 
 ## 1. Goal
 
@@ -33,7 +33,7 @@ AltStore imitates Xcode's sign-in from a third-party app, and Apple's changes ha
 
 | Command | What it does |
 |---|---|
-| `check [--device <id>]` | The job. Renews when the recorded install has fewer than 4 days left, or when there's no record. |
+| `check [--device <id>]` | The job. Renews when the recorded install has fewer than 2 days left, or when there's no record. |
 | `now [--device <id>]` | Renews regardless of the date. |
 | `enable [--device <id>]` | Installs the LaunchAgent for that iPhone and starts it. |
 | `disable` | Stops the LaunchAgent and removes it. |
@@ -48,7 +48,7 @@ AltStore imitates Xcode's sign-in from a third-party app, and Apple's changes ha
 **The job:**
 - A LaunchAgent, `<bundle id prefix>.translator.renew`, in `~/Library/LaunchAgents`.
 - It runs `renew.sh check --device <udid>` every 2 hours, and at every login (`RunAtLoad`), so a restart needs nothing from you.
-- The 4-day threshold gives it 4 days to catch the phone on a cable or the same Wi-Fi.
+- The 2-day threshold gives it 2 days to catch the phone on a cable or the same Wi-Fi, and a renewal about every 5 days.
 
 **Logs:**
 - One line per run in `build/renew/renew.log`, trimmed to its last 500 lines.
@@ -56,7 +56,7 @@ AltStore imitates Xcode's sign-in from a third-party app, and Apple's changes ha
 - Anything the script prints before its own logging starts goes to `~/Library/Logs/translator-renew.log`.
 
 **Failures:**
-- **When fewer than 2 days are left,** a failed renewal shows a Mac notification, at most once every 6 hours. It names the cause:
+- **In the last day,** a failed renewal shows a Mac notification, at most once every 6 hours. The first day of the window retries quietly. The notification names the cause:
   - the phone isn't reachable;
   - the build failed, with its first error;
   - Apple returned no new profile.
@@ -66,13 +66,13 @@ AltStore imitates Xcode's sign-in from a third-party app, and Apple's changes ha
 ### The app
 
 - **`ProvisioningProfile` in TranslatorCore** reads `ExpirationDate` from a profile's bytes. It finds the XML property list inside the CMS envelope by its markers, then parses it. It's tested on the Mac, like the rest of TranslatorCore.
-- **Its warning text** applies in the last 2 days: "Translator stops opening in 1 day…", "in 5 hours", "in under an hour", and "Translator's signature ran out…" afterwards.
+- **Its warning text** applies in the last day, the second half of the renewal window: "Translator stops opening in 23 hours…", "in 1 hour", "in under an hour", and "Translator's signature ran out…" afterwards.
 - **Settings shows "Signed until <date>".**
 - **The Start screen shows the warning** at the top of its form.
 - **At launch, a `[perf]` line logs** when the signature runs out.
 - A build without a profile, such as one for the Simulator, shows neither.
 
-The warning doesn't depend on the Mac job. If the job ever stops running, the phone still says so 2 days ahead.
+The warning doesn't depend on the Mac job. If the job ever stops running, the phone still says so a day ahead.
 
 ## 5. Testing
 

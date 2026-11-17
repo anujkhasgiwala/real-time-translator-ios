@@ -20,7 +20,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Signature")
                 } footer: {
-                    Text("A free Apple ID signs Translator for 7 days. On the Mac, scripts/renew.sh installs a new signature when fewer than 4 days are left.")
+                    Text("A free Apple ID signs Translator for 7 days. On the Mac, scripts/renew.sh installs a new signature when fewer than 2 days are left.")
                 }
             }
             Section {

@@ -13,6 +13,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-16-signing-renewal-design.md`
 
+**Status:** Done in 95a40c1..0b6ceb2, and verified live: a renewal got a new profile while the old one was still valid, and the job is loaded. A follow-up halved the thresholds: renew below 2 days, and notify and warn in the last day. The code blocks below show the first version; the repo is the reference.
+
 ---
 
 ## Ground rules

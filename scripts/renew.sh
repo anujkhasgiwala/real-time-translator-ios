@@ -9,7 +9,7 @@ usage() {
   cat >&2 <<'EOF'
 usage: scripts/renew.sh <command> [--device <id>]
 
-  check     renew if the installed signature has fewer than 4 days left (what the job runs)
+  check     renew if the installed signature has fewer than 2 days left (what the job runs)
   now       renew whatever the date
   enable    install the job that runs `check` every 2 hours and at login, and start it
   disable   stop the job and remove it
@@ -30,8 +30,10 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 state="$root/build/renew"
 log_file="$state/renew.log"
 app="$root/build/DerivedData/Build/Products/Debug-iphoneos/Translator.app"
-renew_below=$((4 * 86400))
-notify_below=$((2 * 86400))
+# Renew in the signature's last 2 days, and notify only in the second of them, once
+# renewing has failed for a day; the app warns from the same point.
+renew_below=$((2 * 86400))
+notify_below=$((1 * 86400))
 
 [[ $# -ge 1 ]] || usage
 command="$1"
@@ -143,7 +145,7 @@ end run
 APPLESCRIPT
 }
 
-# Logs a failed renewal and, in the signature's last 2 days, notifies.
+# Logs a failed renewal and, in the signature's last day, notifies.
 fail() {
   local reason="$1" expires="$2" left
   log "renewal failed: $reason"
@@ -200,7 +202,7 @@ check() {
       log "signed until $(when "$expires"); nothing to do"
       return 0
     fi
-    log "signed until $(when "$expires"), under 4 days away; renewing"
+    log "signed until $(when "$expires"), under $((renew_below / 86400)) days away; renewing"
   fi
   renew "$expires"
 }

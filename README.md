@@ -60,9 +60,9 @@ scripts/renew.sh now       # renew right away
 scripts/renew.sh disable   # remove the job
 ```
 
-- **When it renews:** once fewer than 4 days are left, whenever the iPhone is on a cable or the same Wi-Fi as the Mac.
+- **When it renews:** once fewer than 2 days are left, whenever the iPhone is on a cable or the same Wi-Fi as the Mac.
 - **When it can't:**
-  - in the last 2 days, a failed renewal shows a Mac notification, at most every 6 hours;
+  - in the last day, a failed renewal shows a Mac notification, at most every 6 hours;
   - the app's Start screen shows a warning;
   - Settings shows when the signature runs out.
 - **Log:** `build/renew/renew.log`.

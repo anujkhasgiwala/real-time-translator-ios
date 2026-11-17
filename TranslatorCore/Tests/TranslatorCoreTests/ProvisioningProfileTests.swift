@@ -44,15 +44,14 @@ import TranslatorCore
         #expect(ProvisioningProfile(data: envelope(cut)) == nil)
     }
 
-    @Test func warnsOnlyInTheLastTwoDays() {
+    @Test func warnsOnlyInTheLastDay() {
         let now = Date(timeIntervalSince1970: 1_000_000)
         let hour: TimeInterval = 3600
         func warning(_ left: TimeInterval) -> String? {
             ProvisioningProfile(expiration: now + left).warning(now: now)
         }
         #expect(warning(48 * hour) == nil)
-        #expect(warning(48 * hour - 1)?.hasPrefix("Translator stops opening in 1 day.") == true)
-        #expect(warning(24 * hour)?.hasPrefix("Translator stops opening in 1 day.") == true)
+        #expect(warning(24 * hour) == nil)
         #expect(warning(24 * hour - 1)?.hasPrefix("Translator stops opening in 23 hours.") == true)
         #expect(warning(hour + 1)?.hasPrefix("Translator stops opening in 1 hour.") == true)
         #expect(warning(hour - 1)?.hasPrefix("Translator stops opening in under an hour.") == true)
@@ -62,7 +61,7 @@ import TranslatorCore
 
     @Test func everyWarningSaysHowToRenew() {
         let now = Date(timeIntervalSince1970: 1_000_000)
-        for left: TimeInterval in [47 * 3600, 5 * 3600, 60, -60] {
+        for left: TimeInterval in [23 * 3600, 5 * 3600, 60, -60] {
             let text = ProvisioningProfile(expiration: now + left).warning(now: now)
             #expect(text?.hasSuffix("so it can renew the signature.") == true)
         }
