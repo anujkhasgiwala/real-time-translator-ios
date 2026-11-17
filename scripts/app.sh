@@ -10,7 +10,9 @@ usage: scripts/app.sh <command> [options]
   generate    generate Translator.xcodeproj with XcodeGen
   build       build the app for the iPhone          [--device <id>] [--release]
   install     install the built app and launch it   [--device <id>] [--release]
-              [-- <app arguments>], e.g. -- -runDiagnostics
+              [--no-launch] [-- <app arguments>], e.g. -- -runDiagnostics
+  pick        print the UDID and name of the device build and install would use
+              [--device <id>]
   devices     list the devices Xcode knows
 
 Without --device, the one connected iPhone is used. <id> is its UDID, its CoreDevice
@@ -35,6 +37,7 @@ shift
 case "$command" in -h | --help | help) usage 0 ;; esac
 device=""
 configuration=Debug
+launches=true
 app_args=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -45,6 +48,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --release)
       configuration=Release
+      shift
+      ;;
+    --no-launch)
+      launches=false
       shift
       ;;
     --)
@@ -58,10 +65,17 @@ while [[ $# -gt 0 ]]; do
 done
 case "$command" in
   generate | devices)
-    [[ -z "$device" && $configuration == Debug && ${#app_args[@]} -eq 0 ]] || die "$command takes no options"
+    [[ -z "$device" && $configuration == Debug && ${#app_args[@]} -eq 0 && $launches == true ]] || die "$command takes no options"
+    ;;
+  pick)
+    [[ $configuration == Debug && ${#app_args[@]} -eq 0 && $launches == true ]] || die "pick takes only --device"
     ;;
   build)
     [[ ${#app_args[@]} -eq 0 ]] || die "build takes no app arguments; pass them to install"
+    [[ $launches == true ]] || die "--no-launch is for install"
+    ;;
+  install)
+    [[ $launches == true || ${#app_args[@]} -eq 0 ]] || die "--no-launch takes no app arguments"
     ;;
 esac
 
@@ -265,6 +279,16 @@ install_app() {
   bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
   echo "Installing on $name ($udid)" >&2
   xcrun devicectl device install app --device "$udid" "$app"
+  # What each device was last given, for scripts/renew.sh: devicectl can't read the
+  # profile of an installed app.
+  if [[ -f "$app/embedded.mobileprovision" ]]; then
+    mkdir -p "$root/build/installed"
+    cp "$app/embedded.mobileprovision" "$root/build/installed/$udid.mobileprovision"
+  fi
+  if [[ $launches == false ]]; then
+    echo "Installed $bundle_id; not launching it (--no-launch)" >&2
+    return 0
+  fi
   echo "Launching $bundle_id" >&2
   launch=(xcrun devicectl device process launch --device "$udid" --terminate-existing "$bundle_id")
   if [[ ${#app_args[@]} -gt 0 ]]; then
@@ -284,6 +308,10 @@ case "$command" in
   generate) generate ;;
   build) build ;;
   install) install_app ;;
+  pick)
+    need_xcode
+    pick_device
+    ;;
   devices)
     need_xcode
     xcrun devicectl list devices
