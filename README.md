@@ -37,7 +37,7 @@ Then, with the iPhone connected by cable and unlocked:
    ```
    With more than one iPhone connected, add `--device <id>`; `scripts/app.sh devices` lists them.
 3. The first launch fails until you trust the developer on the iPhone: Settings → General → VPN & Device Management → your Apple ID → Trust. Then run `scripts/app.sh install` again, or open the app.
-4. With a free Apple ID, the app stops opening after 7 days. Run `scripts/app.sh build` and `install` again to renew it. The downloaded models stay.
+4. With a free Apple ID, the app stops opening after 7 days. `scripts/renew.sh` renews it; see "Keeping it signed".
 
 On its first launch the app downloads about 3 GB of models (use Wi-Fi), then prepares Gemma for the GPU, which takes about 2 minutes the first time.
 
@@ -48,6 +48,26 @@ Settings → "Use earlier phrases as context" is on by default: Gemma hears each
 Settings → "Translation first" is on by default: Gemma writes the translation line before the transcript, so the voice can start on it sooner. On the Mac, over 50 recordings run 3 times each, every answer parsed with either order. Translation first kept 28 of 30 numbers, where transcript first kept 30, and some Hindi transcripts came back in Latin letters (similarity 0.83 against 0.93).
 
 Settings → "Speculative decoding" is on by default: LiteRT-LM's draft model guesses a few tokens ahead for Gemma to check in one step. The draft model loads with Gemma.
+
+## Keeping it signed
+
+A free Apple ID's signature lasts 7 days, and rebuilding doesn't renew it: Xcode reuses its cached profile until that runs out. `scripts/renew.sh` sets that profile aside so Apple issues a new one, then builds and installs over the app, which keeps its models.
+
+```sh
+scripts/renew.sh enable    # with the iPhone connected: the job that renews it, every 2 hours and at login
+scripts/renew.sh status    # when the signature runs out, whether the job is on, the log's end
+scripts/renew.sh now       # renew right away
+scripts/renew.sh disable   # remove the job
+```
+
+- **When it renews:** once fewer than 4 days are left, whenever the iPhone is on a cable or the same Wi-Fi as the Mac.
+- **When it can't:**
+  - in the last 2 days, a failed renewal shows a Mac notification, at most every 6 hours;
+  - the app's Start screen shows a warning;
+  - Settings shows when the signature runs out.
+- **Log:** `build/renew/renew.log`.
+- **It builds the working tree,** so a change that doesn't build stops renewals until it's fixed.
+- **Why there's a record:** `scripts/app.sh install` records each device's profile in `build/installed/`, because `devicectl` can't read it back.
 
 ## Getting to speech sooner
 
