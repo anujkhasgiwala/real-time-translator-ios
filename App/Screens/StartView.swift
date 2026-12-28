@@ -53,13 +53,6 @@ struct StartView: View {
                         Text("In a group, turn Speak translations off: while the phone speaks, the mic is closed and the next speaker is missed.")
                     }
                 }
-                Section {
-                    NamesField(text: $model.namesList)
-                } header: {
-                    Text("Names in this conversation")
-                } footer: {
-                    Text("People, restaurants, streets you expect to hear, separated by commas. Gemma spells them like this and keeps them untranslated. You can change them during the session too.")
-                }
                 if model.translatesImages {
                     Section("Photo") {
                         Button {

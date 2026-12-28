@@ -107,6 +107,9 @@ public actor TranslationPipeline {
         public var contextSize = ConversationContext.defaultMaxPhrases
         /// False for text only: nothing is synthesized, and no speech events come.
         public var speaks = true
+        /// Names heard in the session (see `NameHarvester`) go to the following phrases, so
+        /// they're spelled the same way and kept untranslated. Off by default.
+        public var learnsNames = false
         /// The svc's prompt with the app's four options: the NUMBERS directive keeps times
         /// right (docs/phase0-mac-results.md), everyday words keep out slang like "¿Qué
         /// onda?", the earlier phrases, kept apart as reference, stay out of the answer, and
@@ -133,6 +136,7 @@ public actor TranslationPipeline {
     private let voice: any SpeechSynthesizer
     private var configuration: Configuration
     private var context: ConversationContext
+    private var heardNames = HeardNames()
     private var phraseSink: AsyncStream<PendingPhrase>.Continuation?
     private var speechSink: AsyncStream<PendingSpeech>.Continuation?
     private var stageTasks: [Task<Void, Never>] = []
@@ -231,10 +235,9 @@ public actor TranslationPipeline {
         eventSink.finish()
     }
 
-    /// Names to spell as given, from the next phrase stage 1 starts: names change as a
-    /// conversation goes on.
-    public func setNames(_ names: [String]) {
-        configuration.prompts = configuration.prompts.withNames(names)
+    /// The names the session has heard so far, newest last (for tests and Diagnostics).
+    public var learnedNames: [String] {
+        heardNames.names
     }
 
     /// What's remembered for this session's direction (for tests and Diagnostics).
@@ -326,6 +329,9 @@ public actor TranslationPipeline {
         // Remember before speaking, so the next phrase already has this one as context.
         if isValid {
             context.append(Phrase(sourceText: parsed.source, targetText: parsed.target), for: direction)
+            if configuration.learnsNames, heardNames.add(NameHarvester.names(source: parsed.source, target: parsed.target)) {
+                configuration.prompts = configuration.prompts.withNames(heardNames.names)
+            }
         }
         // Unless it was spoken as soon as its line was complete: the model wrote the
         // transcript first, or the translation is the last line.

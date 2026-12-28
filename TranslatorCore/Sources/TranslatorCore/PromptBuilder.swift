@@ -29,8 +29,8 @@ public struct PromptBuilder: Sendable {
     /// are, never translated, spelled as in `names` when one of those is heard. Not in the
     /// svc. Off by default.
     public let keepsNames: Bool
-    /// Names the user expects to come up, so Gemma spells them right: friends, the restaurant,
-    /// the street. Used only with `keepsNames`; empty ones are dropped.
+    /// Names to spell as given: in the app, the ones heard earlier in the session. Used only
+    /// with `keepsNames`; empty ones are dropped.
     public let names: [String]
 
     /// - `svc`: the svc's. "Previous Context:" after the task, with the phrases in the
@@ -163,11 +163,6 @@ public struct PromptBuilder: Sendable {
                 + names.map { "\"\($0)\"" }.joined(separator: ", ") + "."
         }
         return text + "\n"
-    }
-
-    /// The names in a user's list, one per line or comma.
-    public static func names(from list: String) -> [String] {
-        list.split(whereSeparator: { $0 == "," || $0.isNewline }).map { String($0).trimmed }.filter { !$0.isEmpty }
     }
 
     static let numbersDirective = "4. NUMBERS: Keep every number, time, price, and date exactly as spoken. "

@@ -8,7 +8,6 @@ import TranslatorCore
 struct TranslatorView: View {
     @Environment(AppModel.self) private var model
     let session: TranslatorSession
-    @State private var editsNames = false
 
     var body: some View {
         let palette = model.theme.palette
@@ -21,12 +20,6 @@ struct TranslatorView: View {
                 transcript
                     .frame(height: geometry.size.height * transcriptShare)
             }
-        }
-        .sheet(isPresented: $editsNames) {
-            NavigationStack {
-                SessionNamesSheet(session: session)
-            }
-            .presentationDetents([.medium])
         }
         .background(palette.background.ignoresSafeArea())
         .preferredColorScheme(.dark)
@@ -148,15 +141,6 @@ struct TranslatorView: View {
                     }
                     .buttonStyle(PillButtonStyle(tint: session.pauseReason == nil ? nil : Self.green))
                     .accessibilityLabel(session.pauseReason == nil ? "Pause" : "Resume")
-                    Button {
-                        editsNames = true
-                    } label: {
-                        Image(systemName: "person.text.rectangle")
-                            .font(.system(size: 20, weight: .semibold))
-                            .frame(width: 56, height: 56)
-                    }
-                    .buttonStyle(PillButtonStyle(tint: nil))
-                    .accessibilityLabel("Names")
                     Button {
                         Task { await model.closeSession() }
                     } label: {

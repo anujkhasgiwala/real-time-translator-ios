@@ -68,8 +68,6 @@ final class TranslatorSession {
     let speaks: Bool
     /// Several people speak the source language.
     let groupConversation: Bool
-    /// Names Gemma should spell as given.
-    private var names: [String]
     /// Where the session is saved, phrase by phrase; nil when History is off.
     private let history: ConversationHistory?
     @ObservationIgnored private var record: ConversationRecord
@@ -96,7 +94,6 @@ final class TranslatorSession {
         translatesFirst: Bool,
         speaks: Bool = true,
         groupConversation: Bool = false,
-        names: [String] = [],
         history: ConversationHistory? = nil
     ) {
         self.direction = direction
@@ -105,7 +102,6 @@ final class TranslatorSession {
         self.translatesFirst = translatesFirst
         self.speaks = speaks
         self.groupConversation = groupConversation
-        self.names = names
         self.history = history
         record = ConversationRecord(startedAt: .now, direction: direction, groupConversation: groupConversation)
         // A group's speakers stand at different distances: automatic gain would turn the
@@ -163,10 +159,11 @@ final class TranslatorSession {
             translationFirst: translatesFirst,
             groupConversation: groupConversation
         )
-        // The NAMES directive comes only with a list: on the Mac the directive alone helped
-        // little, and turned an English "Anuj" into "Manoj" in 8 of 10 runs; with the list,
-        // names were right in 86% of runs instead of 76% (transcript) and 68% (translation).
-        .withNames(names)
+        // Names heard go to later phrases, spelled the same and kept untranslated. The NAMES
+        // directive comes only once one is heard: on the Mac it alone turned an English "Anuj"
+        // into "Manoj" in 8 of 10 runs, while with the names listed they were right in 86% of
+        // runs instead of 76% (transcript) and 68% (translation).
+        configuration.learnsNames = true
         let pipeline = TranslationPipeline(model: engines.model, voice: engines.voice, configuration: configuration)
         self.pipeline = pipeline
         let (phraseStream, phraseSink) = AsyncStream.makeStream(of: PhraseSegmenter.Event.self)
@@ -337,14 +334,6 @@ final class TranslatorSession {
         if case .fatal(let message) = event {
             Task { await stop(endMessage: message) }
         }
-    }
-
-    /// Changes the names Gemma spells as given, from the next phrase.
-    func setNames(_ names: [String]) {
-        guard names != self.names else { return }
-        self.names = names
-        PerfLog.note("names changed: \(names.count)")
-        Task { await pipeline?.setNames(names) }
     }
 
     /// Adds the phrase to the session's History record and saves it.

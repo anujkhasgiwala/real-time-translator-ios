@@ -187,16 +187,6 @@ final class AppModel {
         }
     }
 
-    /// Names the user expects to come up, one per line or comma, so Gemma spells them right.
-    /// Kept across launches, and applies from the next Start.
-    var namesList: String {
-        get { storedNamesList }
-        set {
-            storedNamesList = newValue
-            UserDefaults.standard.set(newValue, forKey: Keys.namesList)
-        }
-    }
-
     /// The Translator screen's colors, the web app's three themes. Kept across launches.
     var theme: SoundscapeTheme {
         get { storedTheme }
@@ -239,7 +229,6 @@ final class AppModel {
     private var storedGroupConversation: Bool
     private var storedTranslatesImages: Bool
     private var storedSavesHistory: Bool
-    private var storedNamesList: String
     @ObservationIgnored private var didLaunch = false
     @ObservationIgnored private var didRunLaunchDiagnostics = false
     @ObservationIgnored private var downloadTask: Task<Void, Never>?
@@ -274,7 +263,6 @@ final class AppModel {
         static let groupConversation = "groupConversation"
         static let translatesImages = "translatesImages"
         static let savesHistory = "savesHistory"
-        static let namesList = "namesList"
     }
 
     init() {
@@ -290,7 +278,6 @@ final class AppModel {
         storedGroupConversation = UserDefaults.standard.object(forKey: Keys.groupConversation) as? Bool ?? false
         storedTranslatesImages = UserDefaults.standard.object(forKey: Keys.translatesImages) as? Bool ?? false
         storedSavesHistory = UserDefaults.standard.object(forKey: Keys.savesHistory) as? Bool ?? true
-        storedNamesList = UserDefaults.standard.string(forKey: Keys.namesList) ?? ""
     }
 
     // MARK: Files
@@ -576,7 +563,6 @@ final class AppModel {
             translatesFirst: translatesFirst,
             speaks: speaksTranslations,
             groupConversation: groupConversation,
-            names: PromptBuilder.names(from: namesList),
             history: savesHistory ? history : nil
         )
         do {

@@ -150,9 +150,6 @@ private func phrases(_ events: [PhraseSegmenter.Event]) -> [[Int16]] {
         #expect(!system.contains("spell it exactly"))
     }
 
-    @Test func aListSplitsOnCommasAndLines() {
-        #expect(PromptBuilder.names(from: "Anuj, Priya\nEl Farolito,,  ") == ["Anuj", "Priya", "El Farolito"])
-    }
 }
 
 @Suite struct NamesDuringASessionTests {
@@ -163,17 +160,31 @@ private func phrases(_ events: [PhraseSegmenter.Event]) -> [[Int16]] {
         #expect(base.withNames(["Rosa"]).groupConversation)
     }
 
-    @Test func newNamesReachTheNextPhrase() async throws {
-        let model = FakeModel(answers: ["Spanish: hola.\nEnglish: hello."])
+    @Test func namesHeardReachTheNextPhrase() async throws {
+        let model = FakeModel(answers: ["Spanish: Kavya llegó.\nEnglish: Kavya arrived."])
+        var configuration = TranslationPipeline.Configuration(direction: enToEs)
+        configuration.learnsNames = true
+        let pipeline = TranslationPipeline(model: model, voice: FakeVoice(), configuration: configuration)
+        let recorder = EventRecorder(pipeline.events)
+        await pipeline.submit(samplePhrase)
+        try await recorder.wait { $0.contains(.speechDone(phraseID: 1)) }
+        await pipeline.submit(samplePhrase)
+        try await recorder.wait { $0.contains(.speechDone(phraseID: 2)) }
+        #expect(!model.calls[0].system.contains("NAMES"))
+        #expect(model.calls[1].system.contains("\"Kavya\""))
+        #expect(await pipeline.learnedNames == ["Kavya"])
+        await pipeline.stop()
+    }
+
+    @Test func withoutLearningNoNamesGoToThePrompt() async throws {
+        let model = FakeModel(answers: ["Spanish: Kavya llegó.\nEnglish: Kavya arrived."])
         let pipeline = makePipeline(model: model)
         let recorder = EventRecorder(pipeline.events)
         await pipeline.submit(samplePhrase)
         try await recorder.wait { $0.contains(.speechDone(phraseID: 1)) }
-        await pipeline.setNames(["Kavya"])
         await pipeline.submit(samplePhrase)
         try await recorder.wait { $0.contains(.speechDone(phraseID: 2)) }
-        #expect(!model.calls[0].system.contains("Kavya"))
-        #expect(model.calls[1].system.contains("\"Kavya\""))
+        #expect(!model.calls[1].system.contains("NAMES"))
         await pipeline.stop()
     }
 }
