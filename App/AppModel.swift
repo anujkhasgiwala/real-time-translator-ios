@@ -21,6 +21,9 @@ final class AppModel {
     /// fewer make each prompt shorter, so Gemma starts sooner, and 3 still carry what was
     /// just said.
     static let contextPhrases = 3
+    /// The context in a group conversation: with several people talking, the last 3 phrases
+    /// can all be one person's, so a few more keep the others' in view.
+    static let groupContextPhrases = 5
 
     /// The phrase detector's loudness threshold: the slider's range, and where it starts.
     static let thresholdRange = 0.002...0.05
@@ -64,6 +67,8 @@ final class AppModel {
 
     /// Application Support/Models, one folder per pack.
     let store = ModelStore(directory: URL.applicationSupportDirectory.appending(path: "Models", directoryHint: .isDirectory))
+    /// Past sessions, in Application Support/History. Nothing leaves the iPhone.
+    let history = ConversationHistory(directory: URL.applicationSupportDirectory.appending(path: "History", directoryHint: .isDirectory))
     private(set) var setup = Setup.checking
     /// The ids of the packs that are downloaded and verified.
     private(set) var readyPacks: Set<String> = []
@@ -139,6 +144,59 @@ final class AppModel {
         }
     }
 
+    /// Whether translations are spoken, or only shown. Text only keeps the mic open the whole
+    /// time: while the phone speaks, the mic is held closed, and in a group whatever the next
+    /// person says then is lost. Kept across launches, and applies from the next Start.
+    var speaksTranslations: Bool {
+        get { storedSpeaksTranslations }
+        set {
+            storedSpeaksTranslations = newValue
+            UserDefaults.standard.set(newValue, forKey: Keys.speaksTranslations)
+        }
+    }
+
+    /// Several people speak the source language: Gemma is told the audio may hold more than
+    /// one of them, it gets more context, and the mic's automatic gain is off, so it doesn't
+    /// turn down whoever is farther away. Kept across launches, and applies from the next Start.
+    var groupConversation: Bool {
+        get { storedGroupConversation }
+        set {
+            storedGroupConversation = newValue
+            UserDefaults.standard.set(newValue, forKey: Keys.groupConversation)
+        }
+    }
+
+    /// Whether Gemma loads with its vision encoder, for translating photos. Off by default: it
+    /// takes more memory, which every session would pay for. Changing it reloads Gemma.
+    var translatesImages: Bool {
+        get { storedTranslatesImages }
+        set {
+            guard newValue != storedTranslatesImages else { return }
+            storedTranslatesImages = newValue
+            UserDefaults.standard.set(newValue, forKey: Keys.translatesImages)
+            reloadEngines()
+        }
+    }
+
+    /// Whether sessions are saved to History. On by default. Kept across launches.
+    var savesHistory: Bool {
+        get { storedSavesHistory }
+        set {
+            storedSavesHistory = newValue
+            UserDefaults.standard.set(newValue, forKey: Keys.savesHistory)
+        }
+    }
+
+    /// Names the user expects to come up, one per line or comma, so Gemma spells them right.
+    /// Kept across launches, and applies from the next Start.
+    var namesList: String {
+        get { storedNamesList }
+        set {
+            storedNamesList = newValue
+            UserDefaults.standard.set(newValue, forKey: Keys.namesList)
+        }
+    }
+
     /// The Translator screen's colors, the web app's three themes. Kept across launches.
     var theme: SoundscapeTheme {
         get { storedTheme }
@@ -177,6 +235,11 @@ final class AppModel {
     private var storedTranslatesFirst: Bool
     private var storedTheme: SoundscapeTheme
     private var storedSpeculativeDecoding: Bool
+    private var storedSpeaksTranslations: Bool
+    private var storedGroupConversation: Bool
+    private var storedTranslatesImages: Bool
+    private var storedSavesHistory: Bool
+    private var storedNamesList: String
     @ObservationIgnored private var didLaunch = false
     @ObservationIgnored private var didRunLaunchDiagnostics = false
     @ObservationIgnored private var downloadTask: Task<Void, Never>?
@@ -207,6 +270,11 @@ final class AppModel {
         static let theme = "theme"
         // A new key, so the old setting, off by default, doesn't carry over.
         static let speculativeDecoding = "usesSpeculativeDecoding"
+        static let speaksTranslations = "speaksTranslations"
+        static let groupConversation = "groupConversation"
+        static let translatesImages = "translatesImages"
+        static let savesHistory = "savesHistory"
+        static let namesList = "namesList"
     }
 
     init() {
@@ -218,6 +286,11 @@ final class AppModel {
         storedTranslatesFirst = UserDefaults.standard.object(forKey: Keys.translatesFirst) as? Bool ?? true
         storedTheme = UserDefaults.standard.string(forKey: Keys.theme).flatMap(SoundscapeTheme.init(rawValue:)) ?? .neon
         storedSpeculativeDecoding = UserDefaults.standard.object(forKey: Keys.speculativeDecoding) as? Bool ?? true
+        storedSpeaksTranslations = UserDefaults.standard.object(forKey: Keys.speaksTranslations) as? Bool ?? true
+        storedGroupConversation = UserDefaults.standard.object(forKey: Keys.groupConversation) as? Bool ?? false
+        storedTranslatesImages = UserDefaults.standard.object(forKey: Keys.translatesImages) as? Bool ?? false
+        storedSavesHistory = UserDefaults.standard.object(forKey: Keys.savesHistory) as? Bool ?? true
+        storedNamesList = UserDefaults.standard.string(forKey: Keys.namesList) ?? ""
     }
 
     // MARK: Files
@@ -353,6 +426,7 @@ final class AppModel {
             async let voiceLoad = loadedVoice()
             var settings = Engines.gemmaSettings
             settings.loadsDrafter = usesSpeculativeDecoding
+            settings.loadsVision = translatesImages
             async let modelLoad = Engines.loadModel(modelURL, cacheDirectory: cacheDirectory, settings: settings)
             let (voice, model) = try await (voiceLoad, modelLoad)
             model.model.usesSpeculativeDecoding = usesSpeculativeDecoding
@@ -386,6 +460,11 @@ final class AppModel {
             await warming.value
             warmUp = nil
         }
+        // Image translation was switched while this load ran: load again to match it.
+        if let engines, engines.model.settings.loadsVision != translatesImages {
+            reloadEngines()
+            return
+        }
         if Self.runsDiagnosticsAtLaunch, !didRunLaunchDiagnostics {
             didRunLaunchDiagnostics = true
             showsLaunchDiagnostics = true
@@ -414,6 +493,15 @@ final class AppModel {
         } catch {
             PerfLog.note("warm-up failed: \(error)")
         }
+    }
+
+    /// Frees the engines and loads them again, for a setting that's fixed at load. Only from
+    /// Start: never during a session or Diagnostics.
+    private func reloadEngines() {
+        guard session == nil, !diagnostics.isRunning else { return }
+        warmUp?.cancel()
+        unloadEngines()
+        Task { await loadEngines() }
     }
 
     func retryLoading() {
@@ -484,8 +572,12 @@ final class AppModel {
             direction: direction,
             engines: engines,
             silenceThreshold: micThreshold,
-            contextSize: usesContext ? Self.contextPhrases : 0,
-            translatesFirst: translatesFirst
+            contextSize: usesContext ? (groupConversation ? Self.groupContextPhrases : Self.contextPhrases) : 0,
+            translatesFirst: translatesFirst,
+            speaks: speaksTranslations,
+            groupConversation: groupConversation,
+            names: PromptBuilder.names(from: namesList),
+            history: savesHistory ? history : nil
         )
         do {
             try await session.start()
@@ -499,7 +591,8 @@ final class AppModel {
         }
         self.session = session
         PerfLog.noteMemory("session started, context \(usesContext ? "on" : "off"), translation first \(translatesFirst ? "on" : "off"), "
-            + "speculative decoding \(usesSpeculativeDecoding ? "on" : "off")")
+            + "speculative decoding \(usesSpeculativeDecoding ? "on" : "off"), "
+            + "\(speaksTranslations ? "voice" : "text only"), group \(groupConversation ? "on" : "off")")
     }
 
     /// The Stop button, or Done once a session ended on its own: back to Start.
@@ -551,6 +644,15 @@ final class AppModel {
         if case .loading = loading { return "while loading the models" }
         if let session, session.isRunning { return "during a session, \(session.status)" }
         return ""
+    }
+
+    /// Translates the text in a photo, streaming Gemma's answer. Nil when the engines aren't
+    /// loaded with vision, or while a session or Diagnostics has them.
+    func translateImage(_ jpeg: Data) -> AsyncThrowingStream<String, Error>? {
+        guard let engines, translatesImages, engines.model.settings.loadsVision, session == nil, !diagnostics.isRunning
+        else { return nil }
+        let prompts = ImageTranslation.prompts(direction: direction)
+        return engines.model.translateImage(imageData: jpeg, systemPrompt: prompts.system, userPrompt: prompts.user)
     }
 
     /// Runs Diagnostics with the loaded engines. Never during a session.

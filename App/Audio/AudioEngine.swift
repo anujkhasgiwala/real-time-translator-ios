@@ -50,6 +50,13 @@ final class AudioEngine {
     private var micSink: AsyncStream<MicBlock>.Continuation?
     private var configurationObserver: (any NSObjectProtocol)?
     private var isStarted = false
+    /// Voice processing's automatic gain control. Off for a group, where it turns down
+    /// speakers farther from the phone; echo cancellation and noise suppression stay on.
+    private let automaticGain: Bool
+
+    init(automaticGain: Bool = true) {
+        self.automaticGain = automaticGain
+    }
 
     /// Starts capture and playback, and returns the mic's blocks. The stream ends on `stop()`.
     /// The setup runs on `AudioControl`'s queue, voice processing taking most of its time;
@@ -62,6 +69,7 @@ final class AudioEngine {
         let playbackFormat = playbackFormat
         let micMeter = micMeter
         let playbackMeter = playbackMeter
+        let automaticGain = automaticGain
         do {
             try await AudioControl.run {
                 let engine = nodes.engine
@@ -69,6 +77,7 @@ final class AudioEngine {
                 // Before the engine starts, and before the mic's format is read: voice
                 // processing changes the format, and can give it more than one channel.
                 try engine.inputNode.setVoiceProcessingEnabled(true)
+                engine.inputNode.isVoiceProcessingAGCEnabled = automaticGain
                 do {
                     try Self.installMicTap(on: engine, sink: sink, meter: micMeter)
                     engine.attach(player)

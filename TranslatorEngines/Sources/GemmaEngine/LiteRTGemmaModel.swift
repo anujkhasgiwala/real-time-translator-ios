@@ -39,6 +39,12 @@ public final class LiteRTGemmaModel: TranslationModel {
         /// Loads the speculative-decoding drafter with the model, so the first phrase that
         /// uses it doesn't wait for it. Without it, that phrase loads the drafter.
         public var loadsDrafter = false
+        /// Loads Gemma's vision encoder (on the GPU) with the model, so `translateImage`
+        /// works. Off by default: it costs memory for as long as the model is loaded. On a
+        /// Mac, E2B's footprint after a spoken phrase went from about 555 MB to 710 MB with
+        /// the encoder loaded (its weights are about 150 MB), and to about 1.2 GB once an
+        /// image had been read, which stays until the model is freed.
+        public var loadsVision = false
 
         public init() {}
 
@@ -56,6 +62,16 @@ public final class LiteRTGemmaModel: TranslationModel {
 
         func samplerSeed() -> Int {
             Int(seed ?? Int32.random(in: 0...Int32.max))
+        }
+
+        /// LiteRT-LM runs the vision encoder on the GPU (Metal on iOS), as its own Swift
+        /// samples do; nil leaves the encoder unloaded.
+        var visionBackend: LiteRTLM.Backend? {
+            loadsVision ? .gpu : nil
+        }
+
+        func userContents(userPrompt: String, imageData: Data) -> [Content] {
+            [.imageData(imageData), .text(userPrompt)]
         }
 
         func userContents(userPrompt: String, audioWAV: Data) -> [Content] {
@@ -97,6 +113,7 @@ public final class LiteRTGemmaModel: TranslationModel {
         let engine = Engine(engineConfig: try EngineConfig(
             modelPath: modelURL.path,
             backend: settings.engineBackend,
+            visionBackend: settings.visionBackend,
             audioBackend: .cpu(),  // LiteRT-LM runs Gemma's audio encoder on the CPU only.
             maxNumTokens: settings.maxNumTokens,
             cacheDir: cacheDirectory.path,
@@ -122,13 +139,76 @@ public final class LiteRTGemmaModel: TranslationModel {
         }
     }
 
-    /// Runs one phrase, passing each piece of text to `onText`. Cancelling the calling
-    /// task stops LiteRT-LM. Either way, this returns only after LiteRT-LM has finished
-    /// with the phrase, so the engine is idle again.
+    /// Thrown by `translateImage` when the model was loaded without `Settings.loadsVision`.
+    public struct VisionNotLoaded: Error, LocalizedError {
+        public var errorDescription: String? {
+            "Image translation needs the vision encoder: load Gemma with Settings.loadsVision on."
+        }
+    }
+
+    /// Reads the text in a photo (JPEG or PNG bytes) and streams Gemma's answer, the same
+    /// way `translate(audioWAV:...)` does. The image goes before the prompt, as Gemma's
+    /// docs recommend. An image costs Gemma 4 up to 280 tokens (LiteRT-LM's default
+    /// budget: at most 2,520 16-pixel patches, pooled 3x3), so with the prompt and
+    /// `maxOutputTokens` it fits `Settings.maxNumTokens`. Signs and menus can run long, so
+    /// `maxOutputTokens` defaults to 512, or the settings' value when that's larger.
+    /// Throws `VisionNotLoaded` unless the model was loaded with `Settings.loadsVision`.
+    public func translateImage(
+        imageData: Data,
+        systemPrompt: String,
+        userPrompt: String,
+        maxOutputTokens: Int? = nil
+    ) -> AsyncThrowingStream<String, Error> {
+        let settings = self.settings
+        let maxOutputTokens = maxOutputTokens ?? max(settings.maxOutputTokens, 512)
+        let loadsVision = settings.loadsVision
+        return AsyncThrowingStream { continuation in
+            guard loadsVision else {
+                continuation.finish(throwing: VisionNotLoaded())
+                return
+            }
+            let task = Task {
+                do {
+                    try await generate(
+                        systemPrompt: systemPrompt,
+                        maxOutputTokens: maxOutputTokens,
+                        contents: { settings.userContents(userPrompt: userPrompt, imageData: imageData) }
+                    ) {
+                        continuation.yield($0)
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// One spoken phrase: see `generate(systemPrompt:maxOutputTokens:contents:onText:)`.
     func generate(
         audioWAV: Data,
         systemPrompt: String,
         userPrompt: String,
+        onText: @escaping @Sendable (String) -> Void
+    ) async throws {
+        let settings = self.settings
+        try await generate(
+            systemPrompt: systemPrompt,
+            maxOutputTokens: settings.maxOutputTokens,
+            contents: { settings.userContents(userPrompt: userPrompt, audioWAV: audioWAV) },
+            onText: onText
+        )
+    }
+
+    /// Runs one message, passing each piece of text to `onText`. Cancelling the calling
+    /// task stops LiteRT-LM. Either way, this returns only after LiteRT-LM has finished
+    /// with the message, so the engine is idle again. `contents` builds the user message's
+    /// contents on the task that sends it (LiteRT-LM's `Content` isn't `Sendable`).
+    func generate(
+        systemPrompt: String,
+        maxOutputTokens: Int,
+        contents: @escaping @Sendable () -> [Content],
         onText: @escaping @Sendable (String) -> Void
     ) async throws {
         let settings = self.settings
@@ -152,8 +232,8 @@ public final class LiteRTGemmaModel: TranslationModel {
         // a task that the caller's cancellation doesn't reach.
         let reader = Task.detached {
             do {
-                let message = Message(contents: settings.userContents(userPrompt: userPrompt, audioWAV: audioWAV))
-                let stream = try lease.start { $0.sendMessageStream(message, maxOutputTokens: settings.maxOutputTokens) }
+                let message = Message(contents: contents())
+                let stream = try lease.start { $0.sendMessageStream(message, maxOutputTokens: maxOutputTokens) }
                 for try await chunk in stream {
                     // Text after a cancel means LiteRT-LM may have lost it, so send it again.
                     if lease.resendCancelIfNeeded() { continue }

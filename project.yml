@@ -54,6 +54,7 @@ targets:
         CFBundleShortVersionString: "0.1"
         CFBundleVersion: "1"
         LSRequiresIPhoneOS: true
+        NSCameraUsageDescription: Translator reads the text in a photo you take so it can translate it. The photo stays on this iPhone.
         NSMicrophoneUsageDescription: Translator listens to the person speaking so it can translate them. The audio stays on this iPhone.
         UILaunchScreen: {}
         UIApplicationSceneManifest:

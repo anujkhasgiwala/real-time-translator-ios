@@ -20,6 +20,9 @@ public struct TranscriptBoard: Equatable, Sendable {
     public private(set) var rows: [Row] = []
     /// Phrases between `.translating` and their outcome: the "Translating" status.
     public private(set) var translating: Set<Int> = []
+    /// Translations whose line is complete while the model writes the transcript, by phrase
+    /// id. Each goes when its phrase's outcome comes.
+    public private(set) var earlyTranslations: [Int: String] = [:]
     /// True from a model error until the next phrase comes back: the "Translation
     /// failed" banner.
     public private(set) var showsFailure = false
@@ -36,6 +39,9 @@ public struct TranscriptBoard: Equatable, Sendable {
         switch event {
         case .translating(let phraseID):
             translating.insert(phraseID)
+        case .translation(let phraseID, let text):
+            guard !rows.contains(where: { $0.id == phraseID }) else { return }
+            earlyTranslations[phraseID] = text
         case .noSpeech(let phraseID):
             finish(phraseID, failed: false)
         case .unintelligible(let phraseID, _):
@@ -57,11 +63,13 @@ public struct TranscriptBoard: Equatable, Sendable {
     /// Call when the session stops or `events` ends: nothing is in flight any more.
     public mutating func end() {
         translating.removeAll()
+        earlyTranslations.removeAll()
         hasEnded = true
     }
 
     private mutating func finish(_ phraseID: Int, failed: Bool) {
         translating.remove(phraseID)
+        earlyTranslations[phraseID] = nil
         showsFailure = failed
     }
 }

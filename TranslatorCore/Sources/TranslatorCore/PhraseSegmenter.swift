@@ -10,6 +10,13 @@
 /// the model can start on it before the pause is long enough to end it. A `.commit` follows
 /// when the pause reaches `silenceHangMs`, or a `.withdraw` when the speaker goes on.
 ///
+/// Also not in the web UI, both off by default:
+/// - `preRollMs` keeps that much of the quiet audio just before speech starts, so a soft
+///   first syllable under the threshold isn't clipped;
+/// - `quietCutMs`: at the cap, the phrase is cut after the quietest 100 ms in its last
+///   `quietCutMs`, instead of wherever the cap falls, and the audio after the cut starts the
+///   next phrase. Unbroken group talk then breaks between words rather than inside one.
+///
 /// Time is counted in samples, so the hang and the cap don't drift with the chunk
 /// size; they fire on the first chunk that reaches them.
 /// Whether a chunk is speech is decided by its RMS, though, so only 100 ms chunks
@@ -27,13 +34,19 @@ public struct PhraseSegmenter: Sendable {
         /// The pause that offers the phrase early, shorter than `silenceHangMs`. Nil offers
         /// nothing early, as the web UI does.
         public let provisionalHangMs: Int?
+        /// Quiet audio kept from just before speech starts. 0 keeps none, as the web UI does.
+        public let preRollMs: Int
+        /// How far back from the cap to look for a quiet place to cut. 0 cuts at the cap.
+        public let quietCutMs: Int
 
         public init(
             sampleRate: Int = 16_000,
             silenceThreshold: Double = 0.01,
             silenceHangMs: Int = 400,
             maxPhraseMs: Int = 8_000,
-            provisionalHangMs: Int? = nil
+            provisionalHangMs: Int? = nil,
+            preRollMs: Int = 0,
+            quietCutMs: Int = 0
         ) {
             precondition(sampleRate > 0, "sampleRate must be positive")
             precondition(silenceHangMs > 0 && maxPhraseMs > 0, "silenceHangMs and maxPhraseMs must be positive")
@@ -44,6 +57,10 @@ public struct PhraseSegmenter: Sendable {
             self.silenceHangMs = silenceHangMs
             self.maxPhraseMs = maxPhraseMs
             self.provisionalHangMs = provisionalHangMs
+            precondition(preRollMs >= 0, "preRollMs must not be negative")
+            precondition(quietCutMs >= 0 && quietCutMs < maxPhraseMs, "quietCutMs must be in 0..<maxPhraseMs")
+            self.preRollMs = preRollMs
+            self.quietCutMs = quietCutMs
             precondition(
                 silenceHangSamples > 0 && maxPhraseSamples > 0,
                 "silenceHangMs and maxPhraseMs must each be at least one sample long"
@@ -53,6 +70,8 @@ public struct PhraseSegmenter: Sendable {
         var silenceHangSamples: Int { silenceHangMs * sampleRate / 1000 }
         var maxPhraseSamples: Int { maxPhraseMs * sampleRate / 1000 }
         var provisionalHangSamples: Int? { provisionalHangMs.map { $0 * sampleRate / 1000 } }
+        var preRollSamples: Int { preRollMs * sampleRate / 1000 }
+        var quietCutSamples: Int { quietCutMs * sampleRate / 1000 }
     }
 
     /// What a chunk, a flush or a discard produced.
@@ -74,6 +93,8 @@ public struct PhraseSegmenter: Sendable {
     private var silenceSamples = 0
     /// A phrase was offered early and is waiting for its `.commit` or `.withdraw`.
     private var offered = false
+    /// The latest quiet audio before speech starts, at most `preRollSamples` of it.
+    private var preRoll: [Int16] = []
 
     public init(configuration: Configuration = .init()) {
         self.configuration = configuration
@@ -92,17 +113,24 @@ public struct PhraseSegmenter: Sendable {
                 offered = false
                 events.append(.withdraw)
             }
+            if !inSpeech {
+                current = preRoll
+                preRoll = []
+            }
             inSpeech = true
             silenceSamples = 0
             current.append(contentsOf: chunk)
             // A pauseless monologue never reaches the silence boundary, so cap it to bound latency.
-            if current.count >= configuration.maxPhraseSamples, let phrase = takePhrase() {
+            if current.count >= configuration.maxPhraseSamples, let phrase = takeCappedPhrase() {
                 events.append(.phrase(phrase))
             }
             return events
         }
 
-        guard inSpeech else { return [] }
+        guard inSpeech else {
+            keepPreRoll(chunk)
+            return []
+        }
 
         current.append(contentsOf: chunk)
         silenceSamples += chunk.count
@@ -139,7 +167,46 @@ public struct PhraseSegmenter: Sendable {
         return wasOffered ? .withdraw : nil
     }
 
+    private mutating func keepPreRoll(_ chunk: [Int16]) {
+        let limit = configuration.preRollSamples
+        guard limit > 0 else { return }
+        preRoll.append(contentsOf: chunk)
+        if preRoll.count > limit {
+            preRoll.removeFirst(preRoll.count - limit)
+        }
+    }
+
+    /// The phrase up to the cap. With `quietCutMs`, it ends after the quietest 100 ms window in
+    /// its last `quietCutMs`, and what follows stays as the start of the next phrase, still in
+    /// speech. Nil if the part cut off is quiet overall.
+    private mutating func takeCappedPhrase() -> [Int16]? {
+        let search = configuration.quietCutSamples
+        let window = max(configuration.sampleRate / 10, 1)
+        guard search >= window else { return takePhrase() }
+        var bestEnd = current.count
+        var bestRMS = Double.infinity
+        var end = current.count
+        let earliest = current.count - search + window
+        while end >= earliest {
+            let rms = PCM.rms(current[(end - window)..<end])
+            if rms < bestRMS {
+                bestRMS = rms
+                bestEnd = end
+            }
+            end -= window
+        }
+        // Cut in the middle of the quiet window, so both sides keep a little of the gap.
+        let cut = bestEnd - window / 2
+        let phrase = Array(current[..<cut])
+        let rest = Array(current[cut...])
+        reset()
+        current = rest
+        inSpeech = !rest.isEmpty
+        return isLoudEnough(phrase) ? phrase : nil
+    }
+
     private mutating func reset() {
+        preRoll = []
         current = []
         inSpeech = false
         silenceSamples = 0

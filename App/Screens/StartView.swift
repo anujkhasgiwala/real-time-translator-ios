@@ -13,6 +13,8 @@ struct StartView: View {
     @State private var permission = AVAudioApplication.shared.recordPermission
     @State private var showsSettings = false
     @State private var isStarting = false
+    @State private var showsImageTranslation = false
+    @State private var showsHistory = false
 
     var body: some View {
         @Bindable var model = model
@@ -37,12 +39,50 @@ struct StartView: View {
                         ForEach(Language.allCases) { Text($0.rawValue).tag($0) }
                     }
                 }
+                Section {
+                    Toggle(isOn: $model.speaksTranslations) {
+                        Label("Speak translations", systemImage: model.speaksTranslations ? "speaker.wave.2" : "text.bubble")
+                    }
+                    Toggle(isOn: $model.groupConversation) {
+                        Label("Group conversation", systemImage: "person.3")
+                    }
+                } header: {
+                    Text("Conversation")
+                } footer: {
+                    if model.groupConversation && model.speaksTranslations {
+                        Text("In a group, turn Speak translations off: while the phone speaks, the mic is closed and the next speaker is missed.")
+                    }
+                }
+                Section {
+                    NamesField(text: $model.namesList)
+                } header: {
+                    Text("Names in this conversation")
+                } footer: {
+                    Text("People, restaurants, streets you expect to hear, separated by commas. Gemma spells them like this and keeps them untranslated. You can change them during the session too.")
+                }
+                if model.translatesImages {
+                    Section("Photo") {
+                        Button {
+                            showsImageTranslation = true
+                        } label: {
+                            Label("Translate a photo", systemImage: "camera.viewfinder")
+                        }
+                        .disabled(model.engines == nil || model.diagnostics.isRunning)
+                    }
+                }
                 Section("Microphone") {
                     microphone
                 }
             }
             .navigationTitle("Translator")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showsHistory = true
+                    } label: {
+                        Label("History", systemImage: "clock.arrow.circlepath")
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         showsSettings = true
@@ -53,6 +93,16 @@ struct StartView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 startButton
+            }
+            .sheet(isPresented: $showsHistory) {
+                NavigationStack {
+                    HistoryView()
+                }
+            }
+            .sheet(isPresented: $showsImageTranslation) {
+                NavigationStack {
+                    ImageTranslationView()
+                }
             }
             .sheet(isPresented: $showsSettings) {
                 NavigationStack {

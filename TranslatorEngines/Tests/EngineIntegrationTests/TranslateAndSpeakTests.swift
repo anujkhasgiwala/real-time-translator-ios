@@ -59,7 +59,7 @@ struct TranslateAndSpeakTests {
         var speech: [SpeechChunk] = []
         events: for await event in pipeline.events {
             switch event {
-            case .translating:
+            case .translating, .translation:
                 continue
             case .transcript(let entry):
                 transcript = entry

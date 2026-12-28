@@ -4,6 +4,10 @@ import Foundation
 public enum PipelineEvent: Equatable, Sendable {
     /// Stage 1 started a phrase (UI status: "Translating").
     case translating(phraseID: Int)
+    /// The translation's line is complete, while the model may still be writing the
+    /// transcript: the text can show before `.transcript`. Only for a phrase that stands, and
+    /// at most once; `.transcript` follows unless the model then fails.
+    case translation(phraseID: Int, text: String)
     /// The model produced nothing (silence or noise). Nothing is shown or remembered.
     case noSpeech(phraseID: Int)
     /// The model answered, but not in the two-line format ("Couldn't make that out").
@@ -101,6 +105,8 @@ public actor TranslationPipeline {
         /// for good. On the Mac, Gemma takes 1–3 s a phrase.
         public var modelTimeout = Duration.seconds(30)
         public var contextSize = ConversationContext.defaultMaxPhrases
+        /// False for text only: nothing is synthesized, and no speech events come.
+        public var speaks = true
         /// The svc's prompt with the app's four options: the NUMBERS directive keeps times
         /// right (docs/phase0-mac-results.md), everyday words keep out slang like "¿Qué
         /// onda?", the earlier phrases, kept apart as reference, stay out of the answer, and
@@ -125,7 +131,7 @@ public actor TranslationPipeline {
     private let eventSink: AsyncStream<PipelineEvent>.Continuation
     private let model: any TranslationModel
     private let voice: any SpeechSynthesizer
-    private let configuration: Configuration
+    private var configuration: Configuration
     private var context: ConversationContext
     private var phraseSink: AsyncStream<PendingPhrase>.Continuation?
     private var speechSink: AsyncStream<PendingSpeech>.Continuation?
@@ -225,6 +231,12 @@ public actor TranslationPipeline {
         eventSink.finish()
     }
 
+    /// Names to spell as given, from the next phrase stage 1 starts: names change as a
+    /// conversation goes on.
+    public func setNames(_ names: [String]) {
+        configuration.prompts = configuration.prompts.withNames(names)
+    }
+
     /// What's remembered for this session's direction (for tests and Diagnostics).
     public var rememberedPhrases: [Phrase] {
         context.phrases(for: configuration.direction)
@@ -258,13 +270,17 @@ public actor TranslationPipeline {
         let wav = WAVEncoder.encode(phrase.samples, sampleRate: configuration.inputSampleRate)
 
         let stream = model.translate(audioWAV: wav, systemPrompt: prompts.system, userPrompt: prompts.user)
-        let speechSink = speechSink
+        let speechSink = configuration.speaks ? speechSink : nil
+        let eventSink = eventSink
         let (submittedAt, timeout) = (phrase.submittedAt, configuration.modelTimeout)
         let task = Task {
             try await Self.read(stream, submittedAt: submittedAt, timeout: timeout, direction: direction) { translation in
                 // Its line is complete: the voice starts on it while the model writes the
                 // transcript, once the phrase stands.
-                gate.whenCommitted { speechSink?.yield(PendingSpeech(phraseID: id, text: translation)) }
+                gate.whenCommitted {
+                    eventSink.yield(.translation(phraseID: id, text: translation))
+                    speechSink?.yield(PendingSpeech(phraseID: id, text: translation))
+                }
             }
         }
         reading = (id, task)
@@ -313,7 +329,7 @@ public actor TranslationPipeline {
         }
         // Unless it was spoken as soon as its line was complete: the model wrote the
         // transcript first, or the translation is the last line.
-        if !answer.spokeEarly {
+        if !answer.spokeEarly, configuration.speaks {
             speechSink?.yield(PendingSpeech(phraseID: id, text: parsed.target))
         }
     }

@@ -6,6 +6,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var storage: [AppModel.StorageItem] = []
     @State private var confirmsDelete = false
+    @State private var confirmsHistoryDelete = false
 
     var body: some View {
         @Bindable var model = model
@@ -22,6 +23,34 @@ struct SettingsView: View {
                 } footer: {
                     Text("A free Apple ID signs Translator for 7 days. On the Mac, scripts/renew.sh installs a new signature when fewer than 2 days are left.")
                 }
+            }
+            Section {
+                Toggle("Speak translations", isOn: $model.speaksTranslations)
+            } header: {
+                Text("Output")
+            } footer: {
+                Text("Off shows the translations as text only, so you can read along without the phone talking over the speakers. The mic then stays open the whole time: while the phone speaks, it's closed, and what someone says then is lost. It applies from the next Start.")
+            }
+            Section {
+                Toggle("Group conversation", isOn: $model.groupConversation)
+            } footer: {
+                Text("For several people speaking the same language. Gemma is told a phrase may hold more than one speaker, it hears the last 5 phrases as context instead of 3, and the mic's automatic gain is off so farther voices aren't turned down. Works best with Speak translations off. It applies from the next Start.")
+            }
+            Section {
+                Toggle("Save conversations", isOn: $model.savesHistory)
+                Button("Delete History", role: .destructive) {
+                    confirmsHistoryDelete = true
+                }
+            } header: {
+                Text("History")
+            } footer: {
+                Text("Each session's transcript is kept on this iPhone, under History on the Start screen. Nothing is sent anywhere. It applies from the next Start.")
+            }
+            Section {
+                Toggle("Image translation", isOn: $model.translatesImages)
+                    .disabled(model.diagnostics.isRunning)
+            } footer: {
+                Text("Loads Gemma's vision encoder, so Start can translate the text in a photo. It takes more memory while Translator runs. Changing it reloads Gemma.")
             }
             Section {
                 Toggle("Use earlier phrases as context", isOn: $model.usesContext)
@@ -79,6 +108,11 @@ struct SettingsView: View {
         }
         .task {
             storage = await model.storageUsed()
+        }
+        .confirmationDialog("Delete every saved conversation?", isPresented: $confirmsHistoryDelete, titleVisibility: .visible) {
+            Button("Delete History", role: .destructive) {
+                Task { try? await model.history.deleteAll() }
+            }
         }
         .confirmationDialog("Delete the downloaded models?", isPresented: $confirmsDelete, titleVisibility: .visible) {
             Button("Delete Models", role: .destructive) {

@@ -220,7 +220,7 @@ func collectOutcome(
             return .outcome(outcome(.unintelligible, detail: raw))
         case .modelError(_, let message):
             return .outcome(outcome(.modelError, detail: message))
-        case .translating, .fatal:
+        case .translating, .translation, .fatal:
             // `.fatal` only ever follows a `.modelError`, which has already returned.
             continue
         }

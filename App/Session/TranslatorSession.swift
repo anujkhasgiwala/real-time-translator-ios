@@ -22,6 +22,10 @@ final class TranslatorSession {
     /// The pause after which a phrase goes to Gemma early, while the 400 ms that end it run
     /// out: Gemma gets a 200 ms head start, and the phrase is withdrawn if the speaker goes on.
     static let provisionalHangMs = 200
+    /// Quiet audio kept from before each phrase starts, so a soft first syllable isn't clipped.
+    static let preRollMs = 300
+    /// At the 8 s cap, the phrase is cut at the quietest 100 ms in its last 1.5 s, not mid-word.
+    static let quietCutMs = 1_500
 
     enum PauseReason: Equatable {
         /// The Pause button, or a tap on the visualizer.
@@ -60,7 +64,18 @@ final class TranslatorSession {
     private let contextSize: Int
     /// Gemma writes the translation before the transcript.
     private let translatesFirst: Bool
-    private let audio = AudioEngine()
+    /// False for text only: nothing is spoken, so the mic is never held closed.
+    let speaks: Bool
+    /// Several people speak the source language.
+    let groupConversation: Bool
+    /// Names Gemma should spell as given.
+    private var names: [String]
+    /// Where the session is saved, phrase by phrase; nil when History is off.
+    private let history: ConversationHistory?
+    @ObservationIgnored private var record: ConversationRecord
+    /// The last save, which the next one waits for, so the files are written in order.
+    @ObservationIgnored private var saving: Task<Void, Never>?
+    private let audio: AudioEngine
     private let audioSession = AudioSessionController()
     @ObservationIgnored private var capture: PhraseCapture
     @ObservationIgnored private var pipeline: TranslationPipeline?
@@ -73,16 +88,36 @@ final class TranslatorSession {
     @ObservationIgnored private var isStarting = false
     @ObservationIgnored private var isResuming = false
 
-    init(direction: Direction, engines: Engines, silenceThreshold: Double, contextSize: Int, translatesFirst: Bool) {
+    init(
+        direction: Direction,
+        engines: Engines,
+        silenceThreshold: Double,
+        contextSize: Int,
+        translatesFirst: Bool,
+        speaks: Bool = true,
+        groupConversation: Bool = false,
+        names: [String] = [],
+        history: ConversationHistory? = nil
+    ) {
         self.direction = direction
         self.engines = engines
         self.contextSize = contextSize
         self.translatesFirst = translatesFirst
+        self.speaks = speaks
+        self.groupConversation = groupConversation
+        self.names = names
+        self.history = history
+        record = ConversationRecord(startedAt: .now, direction: direction, groupConversation: groupConversation)
+        // A group's speakers stand at different distances: automatic gain would turn the
+        // farther ones down.
+        audio = AudioEngine(automaticGain: !groupConversation)
         // One sample rate for the segmenter and the pipeline: both describe the mic's audio.
         capture = PhraseCapture(segmenter: PhraseSegmenter.Configuration(
             sampleRate: AudioEngine.micSampleRate,
             silenceThreshold: silenceThreshold,
-            provisionalHangMs: Self.provisionalHangMs
+            provisionalHangMs: Self.provisionalHangMs,
+            preRollMs: Self.preRollMs,
+            quietCutMs: Self.quietCutMs
         ))
     }
 
@@ -120,9 +155,18 @@ final class TranslatorSession {
         var configuration = TranslationPipeline.Configuration(direction: direction)
         configuration.inputSampleRate = AudioEngine.micSampleRate
         configuration.contextSize = contextSize
-        if !translatesFirst {
-            configuration.prompts = PromptBuilder(preserveNumbers: true, avoidsSlang: true, contextStyle: .separated)
-        }
+        configuration.speaks = speaks
+        configuration.prompts = PromptBuilder(
+            preserveNumbers: true,
+            avoidsSlang: true,
+            contextStyle: .separated,
+            translationFirst: translatesFirst,
+            groupConversation: groupConversation
+        )
+        // The NAMES directive comes only with a list: on the Mac the directive alone helped
+        // little, and turned an English "Anuj" into "Manoj" in 8 of 10 runs; with the list,
+        // names were right in 86% of runs instead of 76% (transcript) and 68% (translation).
+        .withNames(names)
         let pipeline = TranslationPipeline(model: engines.model, voice: engines.voice, configuration: configuration)
         self.pipeline = pipeline
         let (phraseStream, phraseSink) = AsyncStream.makeStream(of: PhraseSegmenter.Event.self)
@@ -285,12 +329,37 @@ final class TranslatorSession {
             speak(chunk)
         }
         if case .transcript(let entry) = event {
+            remember(entry)
             PerfLog.note("phrase \(entry.phraseID): first text \(entry.firstTokenSeconds.map(Format.seconds) ?? "-"), "
                 + "all text \(Format.seconds(entry.modelSeconds)), \(entry.source.count) + \(entry.target.count) characters")
         }
         board.apply(event)
         if case .fatal(let message) = event {
             Task { await stop(endMessage: message) }
+        }
+    }
+
+    /// Changes the names Gemma spells as given, from the next phrase.
+    func setNames(_ names: [String]) {
+        guard names != self.names else { return }
+        self.names = names
+        PerfLog.note("names changed: \(names.count)")
+        Task { await pipeline?.setNames(names) }
+    }
+
+    /// Adds the phrase to the session's History record and saves it.
+    private func remember(_ entry: TranscriptEntry) {
+        guard let history else { return }
+        record.append(.init(source: entry.source, target: entry.target, at: .now))
+        let snapshot = record
+        let previous = saving
+        saving = Task {
+            await previous?.value
+            do {
+                try await history.save(snapshot)
+            } catch {
+                PerfLog.note("couldn't save History: \(describe(error))")
+            }
         }
     }
 

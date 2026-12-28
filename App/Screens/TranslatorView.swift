@@ -8,16 +8,25 @@ import TranslatorCore
 struct TranslatorView: View {
     @Environment(AppModel.self) private var model
     let session: TranslatorSession
+    @State private var editsNames = false
 
     var body: some View {
         let palette = model.theme.palette
         GeometryReader { geometry in
             VStack(spacing: 0) {
+                // Text only: the transcript is what's read, so it gets most of the screen.
+                let transcriptShare = session.speaks ? 0.25 : 0.6
                 stage(palette)
-                    .frame(height: geometry.size.height * 0.75)
+                    .frame(height: geometry.size.height * (1 - transcriptShare))
                 transcript
-                    .frame(height: geometry.size.height * 0.25)
+                    .frame(height: geometry.size.height * transcriptShare)
             }
+        }
+        .sheet(isPresented: $editsNames) {
+            NavigationStack {
+                SessionNamesSheet(session: session)
+            }
+            .presentationDetents([.medium])
         }
         .background(palette.background.ignoresSafeArea())
         .preferredColorScheme(.dark)
@@ -140,6 +149,15 @@ struct TranslatorView: View {
                     .buttonStyle(PillButtonStyle(tint: session.pauseReason == nil ? nil : Self.green))
                     .accessibilityLabel(session.pauseReason == nil ? "Pause" : "Resume")
                     Button {
+                        editsNames = true
+                    } label: {
+                        Image(systemName: "person.text.rectangle")
+                            .font(.system(size: 20, weight: .semibold))
+                            .frame(width: 56, height: 56)
+                    }
+                    .buttonStyle(PillButtonStyle(tint: nil))
+                    .accessibilityLabel("Names")
+                    Button {
                         Task { await model.closeSession() }
                     } label: {
                         Image(systemName: "stop.fill")
@@ -179,19 +197,29 @@ struct TranslatorView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if session.board.rows.isEmpty && session.isRunning {
-                        Text("Speak \(session.direction.source.rawValue), then pause. The translation appears here and is spoken in \(session.direction.target.rawValue).")
+                        Text("Speak \(session.direction.source.rawValue), then pause. The translation appears here"
+                            + (session.speaks ? " and is spoken in \(session.direction.target.rawValue)." : "."))
                             .font(.callout)
                             .foregroundStyle(Self.slate400)
                     }
                     ForEach(session.board.rows) { row in
-                        TranscriptRowView(row: row, audioSeconds: session.firstAudioSeconds[row.id])
+                        TranscriptRowView(row: row, audioSeconds: session.firstAudioSeconds[row.id], large: !session.speaks)
                             .id(row.id)
+                    }
+                    // Translations shown before their transcript is written.
+                    ForEach(session.board.earlyTranslations.sorted { $0.key < $1.key }, id: \.key) { early in
+                        Text(early.value)
+                            .font(session.speaks ? .title3.weight(.medium) : .title2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id("early-\(early.key)")
                     }
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
             }
             .onChange(of: session.board.rows.count) { scrollToBottom(proxy) }
+            .onChange(of: session.board.earlyTranslations.count) { scrollToBottom(proxy) }
             .onChange(of: session.firstAudioSeconds.count) { scrollToBottom(proxy) }
         }
         .background(.white.opacity(0.04))
@@ -225,6 +253,10 @@ struct TranslatorView: View {
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy) {
+        if let early = session.board.earlyTranslations.keys.max() {
+            withAnimation { proxy.scrollTo("early-\(early)", anchor: .bottom) }
+            return
+        }
         guard let last = session.board.rows.last else { return }
         withAnimation {
             proxy.scrollTo(last.id, anchor: .bottom)
@@ -243,6 +275,8 @@ private struct TranscriptRowView: View {
     let row: TranscriptBoard.Row
     /// From submit to the first spoken sentence, once it's known.
     let audioSeconds: Double?
+    /// Text only: the translation is read, not heard, so it's bigger.
+    var large = false
 
     var body: some View {
         switch row {
@@ -252,7 +286,7 @@ private struct TranscriptRowView: View {
                     .font(.subheadline)
                     .foregroundStyle(TranslatorView.slate400)
                 Text(entry.target)
-                    .font(.title3.weight(.medium))
+                    .font(large ? .title2.weight(.semibold) : .title3.weight(.medium))
                     .foregroundStyle(.white)
                     // Failed validation: shown and spoken, but not remembered.
                     .opacity(entry.isValid ? 1 : 0.45)
